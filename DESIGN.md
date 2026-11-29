@@ -39,7 +39,6 @@
 - `Upload`: tombol pembuka modal Upload Data Baru di header Admin Asist.
 - `FileClock`: tombol pembuka panel Riwayat Upload di header Admin Asist.
 - `CloudDownload`: tombol sinkronisasi batch harga referensi Honda Cengkareng dan alias AI (10 part/batch) di header Admin Asist.
-- `KeyRound`: tombol pembuka modal ubah kredensial admin (email, password, PIN 12 digit) di header Admin Asist.
 - `LayoutGrid`: tombol pembuka modal Peta Rak Aksesoris & Apparel (22 kode rak standar lintas 4 zona) di header Admin Asist.
 - `Pencil`: tombol aksi edit cepat satu baris part di tabel Admin Asist.
 - `Download`: tombol unduh template CSV gudang pada modal Upload Data Baru.
@@ -50,3 +49,5 @@
 - `Eye` / `EyeOff`: toggle tampilkan/sembunyikan password dan PIN 12 digit pada modal Login dan Ubah Kredensial.
 - `ChevronDown` / `ChevronUp`: toggle buka/tutup detail baris gagal pada Riwayat Upload.
 - `Pause` / `Play`: tombol aksesibel jeda dan jalankan ulang animasi gradien latar beranda (`> 5 detik`, kepatuhan R-39).
+- `QrCode`: indikator visual langkah verifikasi kode QR PC-ke-HP pada Langkah 3 registrasi admin (R-31: memberi penanda visual langsung untuk pemindaian kamera HP).
+- `Check`: tanda centang konfirmasi sukses satu layar penuh pada perangkat HP setelah verifikasi QR disetujui (R-31: umpan balik penyelesaian instan tanpa distraksi teks panjang di layar HP).

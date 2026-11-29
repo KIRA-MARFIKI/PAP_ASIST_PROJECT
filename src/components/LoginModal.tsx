@@ -1,6 +1,6 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import gsap from 'gsap';
-import { Eye, EyeOff, LogOut, RefreshCw, X } from 'lucide-react';
+import { Eye, EyeOff, Lock, LogOut, RefreshCw, X } from 'lucide-react';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import { SurfaceWatermark } from './WatermarkOverlay';
 
@@ -9,13 +9,20 @@ export interface AdminSession {
   nama: string;
   email: string;
   role?: string;
+  requiresOnboarding?: boolean;
+  accessToken?: string;
+  refreshToken?: string;
+  pendingNewEmail?: string | null;
+  pendingEmailVerified?: boolean;
+  pendingQrVerified?: boolean;
+  onboardingLockedUntil?: string | null;
 }
 
 interface LoginModalProps {
   isOpen: boolean;
   session: AdminSession | null;
   onClose: () => void;
-  onLoginSuccess: (session: AdminSession) => void;
+  onLoginSuccess: (session: AdminSession, requiresOnboarding: boolean) => void;
   onLogout: () => void;
   onAuthFlowBusyChange?: (busy: boolean) => void;
 }
@@ -29,15 +36,31 @@ interface FormErrors {
   form?: string;
 }
 
-interface VerifyPinResponse {
-  verified: boolean;
-  reason?: string | null;
-  full_name: string | null;
-  email?: string | null;
-  role: string | null;
+interface LoginGuardResponse {
+  ok?: boolean;
+  locked?: boolean;
+  failedAttempts?: number;
+  remainingAttempts?: number;
+  requiresOnboarding?: boolean;
+  message?: string;
+  error?: string;
+  session?: {
+    accessToken: string;
+    refreshToken: string;
+    userId: string;
+  };
+  profile?: {
+    userId: string;
+    nama: string;
+    email: string;
+    role: string;
+    pendingNewEmail?: string | null;
+    pendingEmailVerified?: boolean;
+    pendingQrVerified?: boolean;
+    onboardingLockedUntil?: string | null;
+  };
 }
 
-const REQUIRED_ADMIN_NAME = 'Pap Asist Admin';
 // Hindari karakter ambigu (0/O, 1/I/l) agar captcha mudah dibaca.
 const CAPTCHA_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -69,6 +92,8 @@ export function LoginModal({
   const [captchaInput, setCaptchaInput] = useState('');
   const [errors, setErrors] = useState<FormErrors>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isLockedBySecurity, setIsLockedBySecurity] = useState(false);
+  const [failedAttemptsCount, setFailedAttemptsCount] = useState(0);
 
   const backdropRef = useRef<HTMLDivElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -179,12 +204,28 @@ export function LoginModal({
       setCaptchaCode(fresh);
       setCaptchaInput('');
     }
+
+    if (isSupabaseConfigured && supabase && !session) {
+      let active = true;
+      void supabase.functions
+        .invoke<LoginGuardResponse>('admin-login-guard', {
+          body: { action: 'status' },
+        })
+        .then(({ data }) => {
+          if (!active || !data) return;
+          setIsLockedBySecurity(Boolean(data.locked));
+          setFailedAttemptsCount(typeof data.failedAttempts === 'number' ? data.failedAttempts : 0);
+        });
+      return () => {
+        active = false;
+      };
+    }
   }, [isOpen, session]);
 
   useEffect(() => {
-    if (!isOpen || session) return;
+    if (!isOpen || session || isLockedBySecurity) return;
     drawCaptcha(captchaCode);
-  }, [isOpen, session, captchaCode, drawCaptcha]);
+  }, [isOpen, session, isLockedBySecurity, captchaCode, drawCaptcha]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -222,7 +263,7 @@ export function LoginModal({
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (isSubmitting) return;
+    if (isSubmitting || isLockedBySecurity) return;
 
     const nextErrors: FormErrors = {};
     const trimmedNama = nama.trim();
@@ -231,8 +272,6 @@ export function LoginModal({
 
     if (!trimmedNama) {
       nextErrors.nama = 'Nama wajib diisi.';
-    } else if (trimmedNama !== REQUIRED_ADMIN_NAME) {
-      nextErrors.nama = 'Nama wajib diisi tepat sebagai Pap Asist Admin. Akses ditolak.';
     }
     if (!trimmedEmail) {
       nextErrors.email = 'Email wajib diisi.';
@@ -270,60 +309,91 @@ export function LoginModal({
 
     setIsSubmitting(true);
     onAuthFlowBusyChange?.(true);
-    let passwordSignedIn = false;
-    let pinFullyVerified = false;
-    try {
-      const { data: authData, error: authError } = await supabase.auth.signInWithPassword({
-        email: trimmedEmail,
-        password,
-      });
 
-      if (authError || !authData.user) {
+    try {
+      const { data, error } = await supabase.functions.invoke<LoginGuardResponse>(
+        'admin-login-guard',
+        {
+          body: {
+            action: 'attempt',
+            nama: trimmedNama,
+            email: trimmedEmail,
+            password,
+            pin,
+          },
+        }
+      );
+
+      let resData: LoginGuardResponse | null = data ?? null;
+      if (error && !resData) {
+        const errContext = (error as { context?: Response }).context;
+        if (errContext) {
+          try {
+            resData = (await errContext.json()) as LoginGuardResponse;
+          } catch {}
+        }
+      }
+
+      if (!resData) {
         refreshCaptcha();
         setErrors({
-          form: 'Email atau password tidak sesuai. Periksa kembali akun admin Anda lalu coba lagi.',
+          form: 'Gagal terhubung ke layanan autentikasi Supabase. Periksa koneksi internet lalu coba lagi.',
         });
         return;
       }
 
-      passwordSignedIn = true;
-
-      const { data: pinData, error: pinError } = await supabase.rpc('verify_admin_pin', {
-        p_pin: pin,
-        p_full_name: trimmedNama,
-      });
-
-      const parsedPin = pinData as VerifyPinResponse | null;
-
-      if (pinError || !parsedPin?.verified) {
-        // Segera akhiri sesi Auth bila PIN 12 digit gagal agar tidak ada sesi setengah terverifikasi.
-        await supabase.auth.signOut();
-        passwordSignedIn = false;
-        refreshCaptcha();
-        const reason = parsedPin?.reason || 'PIN 12 digit tidak valid atau akun belum terdaftar sebagai admin gudang.';
-        if (reason.toLowerCase().includes('nama')) {
-          setErrors({ nama: reason });
-        } else {
-          setErrors({ pin: reason });
-        }
+      if (resData.locked) {
+        setIsLockedBySecurity(true);
+        setFailedAttemptsCount(3);
+        setPassword('');
+        setPin('');
+        setCaptchaInput('');
         return;
       }
 
-      pinFullyVerified = true;
-      onLoginSuccess({
-        userId: authData.user.id,
-        nama: parsedPin.full_name || REQUIRED_ADMIN_NAME,
-        email: parsedPin.email || authData.user.email || trimmedEmail,
-        role: parsedPin.role || 'warehouse_admin',
+      if (!resData.ok || !resData.session || !resData.profile) {
+        refreshCaptcha();
+        if (typeof resData.failedAttempts === 'number') {
+          setFailedAttemptsCount(resData.failedAttempts);
+        }
+        setErrors({
+          form:
+            resData.message ||
+            resData.error ||
+            'Nama, email, password, atau PIN 12 angka tidak sesuai.',
+        });
+        return;
+      }
+
+      await supabase.auth.setSession({
+        access_token: resData.session.accessToken,
+        refresh_token: resData.session.refreshToken,
       });
+
+      const requiresOnboarding = Boolean(resData.requiresOnboarding);
+      setFailedAttemptsCount(0);
       setPassword('');
       setPin('');
       setCaptchaInput('');
+
+      onLoginSuccess(
+        {
+          userId: resData.profile.userId,
+          nama: resData.profile.nama,
+          email: resData.profile.email,
+          role: resData.profile.role || 'super_admin',
+          requiresOnboarding,
+          accessToken: resData.session.accessToken,
+          refreshToken: resData.session.refreshToken,
+          pendingNewEmail: resData.profile.pendingNewEmail ?? null,
+          pendingEmailVerified: Boolean(resData.profile.pendingEmailVerified),
+          pendingQrVerified: Boolean(resData.profile.pendingQrVerified),
+          onboardingLockedUntil: resData.profile.onboardingLockedUntil ?? null,
+        },
+        requiresOnboarding
+      );
       onClose();
     } catch {
-      if (passwordSignedIn && !pinFullyVerified) {
-        await supabase.auth.signOut().catch(() => {});
-      }
       refreshCaptcha();
       setErrors({
         form: 'Gagal terhubung ke layanan autentikasi Supabase. Periksa koneksi internet lalu coba lagi.',
@@ -358,7 +428,11 @@ export function LoginModal({
         <div className="relative z-10">
           <div className="flex items-center justify-between border-b border-[#E4E4E7] px-5 py-3">
             <h2 id="login-modal-title" className="text-base font-bold text-[#18181B]">
-              {session ? 'Akun Admin Gudang' : 'Login Admin Gudang'}
+              {isLockedBySecurity
+                ? 'Login Admin Dikunci'
+                : session
+                  ? 'Akun Admin Gudang'
+                  : 'Login Admin Gudang'}
             </h2>
             <button
               type="button"
@@ -372,7 +446,33 @@ export function LoginModal({
             </button>
           </div>
 
-          {session ? (
+          {isLockedBySecurity ? (
+            <div className="flex flex-col items-center p-6 text-center">
+              <div className="flex h-16 w-16 items-center justify-center rounded-full border border-[#CC0000]/30 bg-[#FEF2F2] text-[#CC0000]">
+                <Lock size={30} strokeWidth={1.75} aria-hidden="true" />
+              </div>
+
+              <span className="tabular-nums mt-4 inline-flex items-center rounded-[6px] border border-[#CC0000]/30 bg-[#FEF2F2] px-2.5 py-0.5 text-xs font-bold text-[#CC0000]">
+                Percobaan Gagal 3/3
+              </span>
+
+              <h3 className="mt-3 text-lg font-bold text-[#18181B]">
+                Login Admin Dikunci
+              </h3>
+
+              <p className="mt-2 text-sm leading-relaxed text-[#52525B]">
+                Anda telah salah memasukkan data login sebanyak 3 kali. Demi keamanan sistem gudang, akses login admin dihentikan. Silakan hubungi tim IT untuk mendapatkan akses login baru.
+              </p>
+
+              <button
+                type="button"
+                onClick={handleClose}
+                className="mt-6 min-h-[44px] w-full cursor-pointer rounded-[8px] bg-[#CC0000] px-4 py-2.5 text-sm font-semibold text-white transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#CC0000]"
+              >
+                Tutup
+              </button>
+            </div>
+          ) : session ? (
             <div className="space-y-4 p-5">
               <div className="rounded-[8px] border border-[#E4E4E7] bg-white/95 p-4">
                 <p className="text-xs font-medium text-[#52525B]">Sesi admin aktif</p>
@@ -396,6 +496,14 @@ export function LoginModal({
             </div>
           ) : (
             <form onSubmit={handleSubmit} noValidate className="space-y-4 p-5">
+              {failedAttemptsCount > 0 && failedAttemptsCount < 3 && (
+                <div className="rounded-[8px] border border-[#92400E]/35 bg-[#FFFBEB] px-3.5 py-2 text-xs font-semibold text-[#92400E]">
+                  Peringatan Keamanan: Percobaan gagal{' '}
+                  <span className="tabular-nums">{failedAttemptsCount}/3</span>. Sisa kesempatan login:{' '}
+                  <span className="tabular-nums">{3 - failedAttemptsCount}</span> kali sebelum akses dikunci.
+                </div>
+              )}
+
               {errors.form && (
                 <div
                   role="alert"
@@ -421,7 +529,7 @@ export function LoginModal({
                     setNama(e.target.value);
                     if (errors.nama) setErrors((prev) => ({ ...prev, nama: undefined }));
                   }}
-                  placeholder="Pap Asist Admin"
+                  placeholder="Pap Admin Asist"
                   className="min-h-[44px] w-full rounded-[8px] border border-[#D4D4D8] bg-white/95 px-3.5 py-2 text-sm text-[#18181B] placeholder:text-[#71717A] focus-visible:border-[#CC0000] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#CC0000]"
                 />
                 {errors.nama && (
@@ -575,7 +683,9 @@ export function LoginModal({
                   maxLength={6}
                   value={captchaInput}
                   onChange={(e) => {
-                    setCaptchaInput(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6));
+                    setCaptchaInput(
+                      e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6)
+                    );
                     if (errors.captcha) setErrors((prev) => ({ ...prev, captcha: undefined }));
                   }}
                   placeholder="Ketik 6 karakter sesuai gambar (huruf kapital)"

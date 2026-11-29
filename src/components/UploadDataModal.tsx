@@ -1,7 +1,13 @@
-import { ChangeEvent, DragEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { ChangeEvent, DragEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import gsap from 'gsap';
 import { ChevronDown, ChevronUp, Download, FileClock, Upload, X } from 'lucide-react';
-import { WarehouseParseResult } from '../types/part';
+import {
+  analyzeUploadBatchWithAi,
+  MAX_UPLOAD_AI_BATCH,
+  normalizePartCodeKey,
+} from '../services/partsRepository';
+import { ParsedWarehouseRow, PartItem, WarehouseParseResult } from '../types/part';
+import { resolveAccessoryApparelRack } from '../utils/rackRules';
 import {
   downloadWarehouseTemplateCsv,
   parseWarehouseFile,
@@ -10,6 +16,7 @@ import { SurfaceWatermark } from './WatermarkOverlay';
 
 interface UploadDataModalProps {
   isOpen: boolean;
+  existingParts?: PartItem[];
   onClose: () => void;
   onProcessUpload: (
     fileName: string,
@@ -18,10 +25,26 @@ interface UploadDataModalProps {
   onOpenHistory: () => void;
 }
 
+interface UploadAiProgressState {
+  currentBatch: number;
+  totalBatches: number;
+  analyzedParts: number;
+  totalTargetParts: number;
+}
+
+interface UploadClassificationSummary {
+  fastCount: number;
+  slowCount: number;
+  aiClassifiedCount: number;
+  localOrExcelCount: number;
+}
+
 const ACCEPTED_EXTENSIONS = ['.xlsx', '.xls', '.csv'];
+const AI_BATCH_THROTTLE_MS = 4200;
 
 export function UploadDataModal({
   isOpen,
+  existingParts = [],
   onClose,
   onProcessUpload,
   onOpenHistory,
@@ -31,11 +54,15 @@ export function UploadDataModal({
   const [isParsing, setIsParsing] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [uploadStage, setUploadStage] = useState<'idle' | 'analyzing_ai' | 'saving_db'>('idle');
+  const [aiProgress, setAiProgress] = useState<UploadAiProgressState | null>(null);
+  const [aiNoticeBanner, setAiNoticeBanner] = useState('');
   const [fileError, setFileError] = useState('');
   const [storageWarning, setStorageWarning] = useState('');
   const [savedSummary, setSavedSummary] = useState<{
     fileName: string;
     parsed: WarehouseParseResult;
+    classification: UploadClassificationSummary;
   } | null>(null);
   const [showFailedDetail, setShowFailedDetail] = useState(false);
 
@@ -43,6 +70,7 @@ export function UploadDataModal({
   const dialogRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const isClosingRef = useRef(false);
+  const skipAiRequestedRef = useRef(false);
 
   const isBusy = isParsing || isSaving;
 
@@ -92,10 +120,14 @@ export function UploadDataModal({
   useEffect(() => {
     if (!isOpen) return;
     isClosingRef.current = false;
+    skipAiRequestedRef.current = false;
     setSelectedFile(null);
     setPreviewParsed(null);
     setFileError('');
     setStorageWarning('');
+    setAiNoticeBanner('');
+    setAiProgress(null);
+    setUploadStage('idle');
     setSavedSummary(null);
     setShowFailedDetail(false);
     setIsDragging(false);
@@ -150,6 +182,9 @@ export function UploadDataModal({
 
     setFileError('');
     setStorageWarning('');
+    setAiNoticeBanner('');
+    setAiProgress(null);
+    setUploadStage('idle');
     setSavedSummary(null);
     setShowFailedDetail(false);
     setSelectedFile(file);
@@ -187,14 +222,177 @@ export function UploadDataModal({
     }
   };
 
+  const existingByKey = useMemo(() => {
+    const map = new Map<string, PartItem>();
+    for (const part of existingParts) {
+      map.set(normalizePartCodeKey(part.kodePart), part);
+      map.set(normalizePartCodeKey(part.id), part);
+    }
+    return map;
+  }, [existingParts]);
+
+  const handleSkipAiNow = () => {
+    skipAiRequestedRef.current = true;
+  };
+
   const handleConfirmSave = async () => {
     if (!selectedFile || !previewParsed || previewParsed.validRows.length === 0 || isBusy) return;
     setIsSaving(true);
+    skipAiRequestedRef.current = false;
     setFileError('');
     setStorageWarning('');
+    setAiNoticeBanner('');
 
     try {
-      const outcome = await onProcessUpload(selectedFile.name, previewParsed);
+      const workingRows: ParsedWarehouseRow[] = previewParsed.validRows.map((row) => ({
+        ...row,
+        aliases: [...row.aliases],
+      }));
+      const rowIndexByKey = new Map<string, number>();
+      workingRows.forEach((row, idx) => {
+        rowIndexByKey.set(row.normalizedKey, idx);
+      });
+
+      const targetRowsForAi: ParsedWarehouseRow[] = [];
+      let preVerifiedByAiCount = 0;
+
+      for (const row of workingRows) {
+        const prev = existingByKey.get(row.normalizedKey);
+        const needsSubstitutionName =
+          row.namaResmi.startsWith('Kode Pengganti:') || /^\d{10,12}$/.test(row.namaResmi.trim());
+
+        if (row.hasExplicitCategory) {
+          continue;
+        }
+
+        if (prev && prev.aiEnriched && !needsSubstitutionName) {
+          row.kategori = prev.kategori;
+          row.aiEnriched = true;
+          preVerifiedByAiCount += 1;
+          continue;
+        }
+
+        targetRowsForAi.push(row);
+      }
+
+      let newlyClassifiedByAiCount = 0;
+
+      if (targetRowsForAi.length > 0) {
+        const totalBatches = Math.ceil(targetRowsForAi.length / MAX_UPLOAD_AI_BATCH);
+        setUploadStage('analyzing_ai');
+        setAiProgress({
+          currentBatch: 1,
+          totalBatches,
+          analyzedParts: 0,
+          totalTargetParts: targetRowsForAi.length,
+        });
+
+        for (let b = 0; b < totalBatches; b += 1) {
+          if (skipAiRequestedRef.current) {
+            setAiNoticeBanner(
+              `Analisis AI dilewati manual oleh admin setelah ${newlyClassifiedByAiCount} part. Sisa part disimpan dengan klasifikasi standar AHASS lokal.`
+            );
+            break;
+          }
+
+          if (b > 0) {
+            for (let elapsed = 0; elapsed < AI_BATCH_THROTTLE_MS; elapsed += 200) {
+              if (skipAiRequestedRef.current) break;
+              await new Promise((resolve) => window.setTimeout(resolve, 200));
+            }
+            if (skipAiRequestedRef.current) {
+              setAiNoticeBanner(
+                `Analisis AI dilewati manual oleh admin setelah ${newlyClassifiedByAiCount} part. Sisa part disimpan dengan klasifikasi standar AHASS lokal.`
+              );
+              break;
+            }
+          }
+
+          const slice = targetRowsForAi.slice(
+            b * MAX_UPLOAD_AI_BATCH,
+            (b + 1) * MAX_UPLOAD_AI_BATCH
+          );
+
+          setAiProgress({
+            currentBatch: b + 1,
+            totalBatches,
+            analyzedParts: b * MAX_UPLOAD_AI_BATCH,
+            totalTargetParts: targetRowsForAi.length,
+          });
+
+          const batchRes = await analyzeUploadBatchWithAi(
+            slice.map((item) => ({
+              partCode: item.kodePart,
+              officialName: item.namaResmi,
+              substitutedBy: item.substitutedBy,
+            }))
+          );
+
+          if (batchRes.failed) {
+            setAiNoticeBanner(
+              batchRes.rateLimited
+                ? `Kuota AI sementara tercapai pada batch ${b + 1}. Hasil AI untuk ${newlyClassifiedByAiCount} part pertama tetap dipakai, sisanya menggunakan klasifikasi standar AHASS lokal sebelum disimpan.`
+                : `Layanan AI mengalami gangguan pada batch ${b + 1}. Hasil AI untuk ${newlyClassifiedByAiCount} part pertama tetap dipakai, sisanya menggunakan klasifikasi standar AHASS lokal.`
+            );
+            break;
+          }
+
+          for (const aiItem of batchRes.results) {
+            const key = normalizePartCodeKey(aiItem.partCode);
+            const targetIdx = rowIndexByKey.get(key);
+            if (targetIdx === undefined) continue;
+            const targetRow = workingRows[targetIdx];
+
+            if (aiItem.category === 'fast' || aiItem.category === 'slow') {
+              targetRow.kategori = aiItem.category;
+              targetRow.aiClassified = true;
+              newlyClassifiedByAiCount += 1;
+            }
+
+            if (
+              aiItem.officialName &&
+              !aiItem.officialName.startsWith('KODE PENGGANTI') &&
+              (targetRow.namaResmi.startsWith('Kode Pengganti:') ||
+                /^\d{10,12}$/.test(targetRow.namaResmi.trim()))
+            ) {
+              targetRow.namaResmi = aiItem.officialName.trim().toUpperCase();
+              if (targetRow.kodeRak === '-') {
+                const rackSuggestion = resolveAccessoryApparelRack({
+                  partCode: targetRow.kodePart,
+                  officialName: targetRow.namaResmi,
+                });
+                if (rackSuggestion.suggestedRackCode) {
+                  targetRow.kodeRak = rackSuggestion.suggestedRackCode;
+                  targetRow.isDummyRack = true;
+                  targetRow.itemGroup = rackSuggestion.itemGroup;
+                }
+              }
+            }
+
+            if (Array.isArray(aiItem.aliases) && aiItem.aliases.length > 0) {
+              targetRow.aliases = Array.from(
+                new Set([...targetRow.aliases, ...aiItem.aliases])
+              );
+            }
+          }
+
+          setAiProgress({
+            currentBatch: b + 1,
+            totalBatches,
+            analyzedParts: Math.min((b + 1) * MAX_UPLOAD_AI_BATCH, targetRowsForAi.length),
+            totalTargetParts: targetRowsForAi.length,
+          });
+        }
+      }
+
+      setUploadStage('saving_db');
+
+      const finalParsed: WarehouseParseResult = {
+        ...previewParsed,
+        validRows: workingRows,
+      };
+
+      const outcome = await onProcessUpload(selectedFile.name, finalParsed);
       if (!outcome.saved) {
         setFileError(
           outcome.storageError ||
@@ -205,11 +403,28 @@ export function UploadDataModal({
       if (outcome.storageError) {
         setStorageWarning(outcome.storageError);
       }
-      setSavedSummary({ fileName: selectedFile.name, parsed: previewParsed });
+
+      const fastCount = workingRows.filter((r) => r.kategori === 'fast').length;
+      const slowCount = workingRows.filter((r) => r.kategori === 'slow').length;
+      const totalAiCount = preVerifiedByAiCount + newlyClassifiedByAiCount;
+      const localOrExcelCount = Math.max(0, workingRows.length - totalAiCount);
+
+      setSavedSummary({
+        fileName: selectedFile.name,
+        parsed: finalParsed,
+        classification: {
+          fastCount,
+          slowCount,
+          aiClassifiedCount: totalAiCount,
+          localOrExcelCount,
+        },
+      });
     } catch {
       setFileError('Gagal menyimpan data ke database gudang. Periksa koneksi lalu coba lagi.');
     } finally {
       setIsSaving(false);
+      setUploadStage('idle');
+      setAiProgress(null);
     }
   };
 
@@ -341,9 +556,70 @@ export function UploadDataModal({
             )}
 
             {isSaving && (
-              <p className="py-2 text-center text-sm font-medium text-[#52525B]">
-                Memproses dan menyimpan data gudang ke Supabase...
-              </p>
+              <div
+                role="status"
+                aria-live="polite"
+                className="space-y-2.5 rounded-[8px] border border-[#E4E4E7] bg-[#FAFAFA] p-3.5"
+              >
+                {uploadStage === 'analyzing_ai' && aiProgress ? (
+                  <>
+                    <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[#18181B]">
+                      <span>
+                        Tahap 1/2: Memproses data part (batch{' '}
+                        <span className="tabular-nums">{aiProgress.currentBatch}</span> dari{' '}
+                        <span className="tabular-nums">{aiProgress.totalBatches}</span>,{' '}
+                        <span className="tabular-nums">{aiProgress.analyzedParts}</span>/
+                        <span className="tabular-nums">{aiProgress.totalTargetParts}</span> part)...
+                      </span>
+                    </div>
+                    <div className="h-2 w-full overflow-hidden rounded-full bg-[#E4E4E7]">
+                      <div
+                        className="h-full rounded-full bg-[#CC0000] transition-all duration-300"
+                        style={{
+                          width: `${Math.max(
+                            8,
+                            Math.round(
+                              (aiProgress.analyzedParts /
+                                Math.max(1, aiProgress.totalTargetParts)) *
+                                100
+                            )
+                          )}%`,
+                        }}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <span className="text-[11px] text-[#52525B]">
+                        Gemini Free Tier menganalisis hingga 30 part per batch
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleSkipAiNow}
+                        className="min-h-[44px] cursor-pointer rounded-[8px] border border-[#D4D4D8] bg-white px-3 py-1.5 text-xs font-semibold text-[#18181B] transition-colors hover:bg-[#F4F4F5] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#CC0000]"
+                      >
+                        Lewati AI &amp; Simpan Sekarang
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <p className="text-xs font-semibold text-[#18181B]">
+                      Tahap 2/2: Menyimpan data hasil analisis AI ke database Supabase...
+                    </p>
+                    <div className="h-2 w-full overflow-hidden rounded-full bg-[#E4E4E7]">
+                      <div className="h-full w-full rounded-full bg-[#CC0000]" />
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
+            {aiNoticeBanner && (
+              <div
+                role="status"
+                className="rounded-[8px] border border-[#92400E]/30 bg-[#FFFBEB] px-3.5 py-2.5 text-xs font-medium text-[#92400E]"
+              >
+                {aiNoticeBanner}
+              </div>
             )}
 
             {activeParsed && (
@@ -396,6 +672,38 @@ export function UploadDataModal({
                       {activeParsed.validRows.length}
                     </span>
                   </div>
+                  <div>
+                    <span className="block text-[#52525B]">Fast Moving</span>
+                    <span className="tabular-nums text-sm font-bold text-[#18181B]">
+                      {savedSummary
+                        ? savedSummary.classification.fastCount
+                        : activeParsed.validRows.filter((r) => r.kategori === 'fast').length}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="block text-[#52525B]">Slow Moving</span>
+                    <span className="tabular-nums text-sm font-bold text-[#18181B]">
+                      {savedSummary
+                        ? savedSummary.classification.slowCount
+                        : activeParsed.validRows.filter((r) => r.kategori === 'slow').length}
+                    </span>
+                  </div>
+                  {savedSummary && (
+                    <>
+                      <div>
+                        <span className="block text-[#52525B]">Diklasifikasi Gemini AI</span>
+                        <span className="tabular-nums text-sm font-bold text-[#166534]">
+                          {savedSummary.classification.aiClassifiedCount}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="block text-[#52525B]">Standar Lokal / Excel</span>
+                        <span className="tabular-nums text-sm font-bold text-[#18181B]">
+                          {savedSummary.classification.localOrExcelCount}
+                        </span>
+                      </div>
+                    </>
+                  )}
                   <div>
                     <span className="block text-[#52525B]">Duplikat Digabung</span>
                     <span className="tabular-nums text-sm font-bold text-[#18181B]">
@@ -492,12 +800,14 @@ export function UploadDataModal({
               className="min-h-[44px] w-full cursor-pointer rounded-[8px] bg-[#CC0000] px-4 py-2.5 text-sm font-semibold text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#CC0000]"
             >
               {isSaving
-                ? 'Memproses dan menyimpan data gudang...'
+                ? uploadStage === 'analyzing_ai'
+                  ? 'Memproses data part...'
+                  : 'Menyimpan data gudang ke Supabase...'
                 : savedSummary
                   ? 'Data Sudah Disimpan'
                   : previewParsed && previewParsed.validRows.length === 0
                     ? 'Tidak Ada Data Valid untuk Disimpan'
-                    : 'Konfirmasi & Simpan ke Gudang'}
+                    : 'Analisis AI & Simpan ke Gudang'}
             </button>
           </div>
         </div>

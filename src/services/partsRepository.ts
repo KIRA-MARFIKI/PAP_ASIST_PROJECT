@@ -15,6 +15,9 @@ import {
   SearchResultItem,
   SinglePartUpdatePayload,
   StockStatus,
+  UploadAiAnalyzeBatchResponse,
+  UploadAiAnalyzeInputItem,
+  UploadAiAnalyzeOutputItem,
   UploadHistoryRecord,
   UploadRowError,
   WarehouseStockStatus,
@@ -28,6 +31,7 @@ import {
 
 const UPSERT_BATCH_SIZE = 500;
 const FETCH_PAGE_SIZE = 1000;
+export const MAX_UPLOAD_AI_BATCH = 30;
 
 interface SupabaseWarehousePartRow {
   part_code: string;
@@ -300,6 +304,17 @@ export async function upsertWarehouseParts(
           : Boolean(prev?.isDummyRack);
     const finalItemGroup: ItemGroup =
       row.itemGroup !== 'sparepart' ? row.itemGroup : (prev?.itemGroup ?? 'sparepart');
+    const preservePrevCategory =
+      !row.hasExplicitCategory && !row.aiClassified && Boolean(prev?.aiEnriched);
+    const finalCategory: PartCategory = preservePrevCategory
+      ? prev!.kategori
+      : row.kategori;
+    const finalPrice = keepPrevPrice ? prev.harga : row.harga;
+    const finalPriceSource = keepPrevPrice ? prev.priceSource : row.priceSource;
+    const finalAiEnriched =
+      Boolean(prev?.aiEnriched) ||
+      Boolean(row.aiEnriched) ||
+      (Boolean(row.aiClassified) && finalPrice !== null && finalPriceSource !== 'none');
 
     return {
       part_code: row.normalizedKey,
@@ -308,15 +323,15 @@ export async function upsertWarehouseParts(
       rack_code: finalRackCode,
       item_group: finalItemGroup,
       is_dummy_rack: finalIsDummyRack,
-      price: keepPrevPrice ? prev.harga : row.harga,
-      price_source: keepPrevPrice ? prev.priceSource : row.priceSource,
-      category: row.kategori,
+      price: finalPrice,
+      price_source: finalPriceSource,
+      category: finalCategory,
       stock: keepPrevStock ? prev.stok : row.stok,
       min_stock: nextMinStock,
       stock_known: keepPrevStock ? true : row.stockKnown,
       substituted_by: row.substitutedBy || prev?.substitutedBy || null,
       aliases: mergedAliases,
-      ai_enriched: prev?.aiEnriched || row.aiEnriched,
+      ai_enriched: finalAiEnriched,
     };
   });
 
@@ -425,6 +440,90 @@ export async function recordUploadHistory(
   }
 
   return getUploadHistory();
+}
+
+export async function analyzeUploadBatchWithAi(
+  items: UploadAiAnalyzeInputItem[]
+): Promise<{
+  results: UploadAiAnalyzeOutputItem[];
+  modelUsed: string | null;
+  rateLimited: boolean;
+  failed: boolean;
+  message?: string;
+}> {
+  if (!isSupabaseConfigured || !supabase) {
+    return {
+      results: [],
+      modelUsed: null,
+      rateLimited: false,
+      failed: true,
+      message: SUPABASE_CONFIG_ERROR_MESSAGE,
+    };
+  }
+
+  const clamped = items.slice(0, MAX_UPLOAD_AI_BATCH);
+  if (clamped.length === 0) {
+    return {
+      results: [],
+      modelUsed: null,
+      rateLimited: false,
+      failed: false,
+    };
+  }
+
+  const { data, error } = await supabase.functions.invoke<UploadAiAnalyzeBatchResponse>(
+    'enrich-parts',
+    {
+      body: {
+        mode: 'analyze_upload',
+        items: clamped,
+      },
+    }
+  );
+
+  if (error) {
+    let rateLimited = false;
+    let message = 'Layanan AI sedang tidak dapat dihubungi.';
+    const errContext = (error as { context?: Response }).context;
+    if (errContext) {
+      if (errContext.status === 429) {
+        rateLimited = true;
+      }
+      try {
+        const parsed = (await errContext.json()) as UploadAiAnalyzeBatchResponse;
+        if (parsed?.errorType === 'rate_limit') {
+          rateLimited = true;
+        }
+        if (parsed?.message || parsed?.error) {
+          message = parsed.message || parsed.error || message;
+        }
+      } catch {}
+    }
+    return {
+      results: [],
+      modelUsed: null,
+      rateLimited,
+      failed: true,
+      message,
+    };
+  }
+
+  if (!data || data.errorType || data.error) {
+    return {
+      results: [],
+      modelUsed: null,
+      rateLimited: data?.errorType === 'rate_limit',
+      failed: true,
+      message: data?.message || data?.error || 'Layanan AI mengembalikan respons tidak lengkap.',
+    };
+  }
+
+  return {
+    results: Array.isArray(data.results) ? data.results : [],
+    modelUsed: data.modelUsed ?? null,
+    rateLimited: false,
+    failed: false,
+  };
 }
 
 export async function triggerEnrichPartsBatch(batchSize = 10): Promise<EnrichBatchResult> {

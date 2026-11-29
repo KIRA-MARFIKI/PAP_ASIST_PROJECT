@@ -24,6 +24,7 @@ export interface PartItem {
   harga: number | null;
   priceSource: PriceSource;
   kategori: PartCategory;
+  hasExplicitCategory?: boolean;
   stok: number | null;
   stokMinimum: number | null;
   stockKnown: boolean;
@@ -86,6 +87,7 @@ export interface SinglePartUpdatePayload {
   harga: number | null;
   priceSource: PriceSource;
   kategori: PartCategory;
+  hasExplicitCategory?: boolean;
   stok: number | null;
   stokMinimum: number | null;
   stockKnown: boolean;
@@ -105,12 +107,36 @@ export interface ParsedWarehouseRow {
   harga: number | null;
   priceSource: PriceSource;
   kategori: PartCategory;
+  hasExplicitCategory?: boolean;
   stok: number | null;
   stokMinimum: number | null;
   stockKnown: boolean;
   substitutedBy: string | null;
   aliases: string[];
   aiEnriched: boolean;
+  aiClassified?: boolean;
+}
+
+export interface UploadAiAnalyzeInputItem {
+  partCode: string;
+  officialName: string;
+  substitutedBy?: string | null;
+}
+
+export interface UploadAiAnalyzeOutputItem {
+  partCode: string;
+  category: PartCategory | null;
+  officialName: string;
+  aliases: string[];
+}
+
+export interface UploadAiAnalyzeBatchResponse {
+  results?: UploadAiAnalyzeOutputItem[];
+  modelUsed?: string | null;
+  errorType?: 'rate_limit' | 'ai_error';
+  retryAfterSeconds?: number;
+  message?: string;
+  error?: string;
 }
 
 export interface FailedUploadRow {

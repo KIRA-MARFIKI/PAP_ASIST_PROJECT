@@ -35,3 +35,33 @@ declare namespace Deno {
   function serve(handler: ServeHandler): HttpServer;
   function serve(options: ServeOptions, handler: ServeHandler): HttpServer;
 }
+
+declare module 'npm:nodemailer@6.9.16' {
+  export interface SendMailOptions {
+    from: string;
+    to: string | string[];
+    subject: string;
+    text?: string;
+    html?: string;
+  }
+
+  export interface Transporter {
+    sendMail(options: SendMailOptions): Promise<unknown>;
+  }
+
+  export interface TransportOptions {
+    host: string;
+    port: number;
+    secure: boolean;
+    auth: {
+      user: string;
+      pass: string;
+    };
+  }
+
+  export function createTransport(options: TransportOptions): Transporter;
+  const nodemailer: {
+    createTransport(options: TransportOptions): Transporter;
+  };
+  export default nodemailer;
+}

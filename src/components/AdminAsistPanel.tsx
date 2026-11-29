@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import gsap from 'gsap';
-import { CloudDownload, FileClock, KeyRound, LayoutGrid, LogOut, Pencil, Upload, X } from 'lucide-react';
+import { CloudDownload, FileClock, LayoutGrid, LogOut, Pencil, Upload, X } from 'lucide-react';
 import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import {
   EnrichBatchResult,
@@ -37,7 +37,6 @@ interface AdminAsistPanelProps {
   onClose: () => void;
   onOpenUpload: () => void;
   onOpenHistory: () => void;
-  onOpenCredentials: () => void;
   onRunEnrichBatch: () => Promise<EnrichBatchResult>;
   onSaveSinglePart: (payload: SinglePartUpdatePayload) => Promise<void>;
   onLogout: () => void;
@@ -76,7 +75,6 @@ export function AdminAsistPanel({
   onClose,
   onOpenUpload,
   onOpenHistory,
-  onOpenCredentials,
   onRunEnrichBatch,
   onSaveSinglePart,
   onLogout,
@@ -366,16 +364,6 @@ export function AdminAsistPanel({
                     {uploadHistoryCount}
                   </span>
                 )}
-              </button>
-
-              <button
-                type="button"
-                onClick={onOpenCredentials}
-                aria-label="Ubah kredensial admin"
-                title="Ubah kredensial admin"
-                className="flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-[8px] border border-[#E4E4E7] bg-white text-[#18181B] transition-colors hover:bg-[#F4F4F5] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#CC0000]"
-              >
-                <KeyRound size={19} strokeWidth={1.75} aria-hidden="true" />
               </button>
 
               <button

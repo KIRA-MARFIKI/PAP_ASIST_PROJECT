@@ -11,3 +11,9 @@ verify_jwt = false
 
 [functions.category-parts]
 verify_jwt = false
+
+[functions.admin-login-guard]
+verify_jwt = false
+
+[functions.admin-onboarding]
+verify_jwt = false

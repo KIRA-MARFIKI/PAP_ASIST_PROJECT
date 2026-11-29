@@ -5,7 +5,9 @@ import {
   lookupHondaCengkarengCatalog,
 } from '../_shared/cengkarengCatalog.ts';
 
-const MAX_BATCH_SIZE = 10;
+const MAX_FULL_BATCH_SIZE = 10;
+const MAX_CLASSIFY_ONLY_BATCH_SIZE = 30;
+const MAX_ANALYZE_UPLOAD_BATCH_SIZE = 30;
 const GEMINI_TIMEOUT_MS = 20_000;
 const FALLBACK_FREE_MODELS = [
   'gemini-2.5-flash-lite',
@@ -14,6 +16,21 @@ const FALLBACK_FREE_MODELS = [
   'gemini-3.1-flash-lite',
   'gemini-3.8-flash',
 ] as const;
+
+type EnrichMode = 'full' | 'classify_only' | 'analyze_upload';
+
+interface GeminiInputRow {
+  part_code: string;
+  part_code_display: string;
+  official_name: string;
+  substituted_by: string | null;
+}
+
+interface AnalyzeUploadRequestItem {
+  partCode?: string;
+  officialName?: string;
+  substitutedBy?: string | null;
+}
 
 interface PendingPartRow {
   part_code: string;
@@ -49,11 +66,16 @@ function jsonResponse(req: Request, body: unknown, status = 200): Response {
 async function enrichBatchWithGemini(
   apiKey: string,
   preferredModel: string,
-  rows: PendingPartRow[]
-): Promise<{ items: Map<string, GeminiBatchItem>; failed: boolean; rateLimited: boolean }> {
+  rows: GeminiInputRow[]
+): Promise<{
+  items: Map<string, GeminiBatchItem>;
+  modelUsed: string | null;
+  failed: boolean;
+  rateLimited: boolean;
+}> {
   const resultMap = new Map<string, GeminiBatchItem>();
   if (!apiKey || rows.length === 0) {
-    return { items: resultMap, failed: false, rateLimited: false };
+    return { items: resultMap, modelUsed: null, failed: false, rateLimited: false };
   }
 
   const modelChain = Array.from(new Set([preferredModel, ...FALLBACK_FREE_MODELS]));
@@ -66,11 +88,32 @@ async function enrichBatchWithGemini(
     substituted_by: r.substituted_by,
   }));
 
-  const systemPrompt = `Anda adalah spesialis suku cadang resmi motor Honda Indonesia (AHM) untuk gudang Honda Motor Padang Panjang.
+  const systemPrompt = `Anda adalah spesialis kepala bengkel resmi Honda AHASS dan gudang suku cadang Honda Genuine Parts (AHM) untuk Honda Motor Padang Panjang.
 Untuk setiap item dalam array input, berikan:
-1. "official_name": nama resmi Honda dalam HURUF KAPITAL (jika input diawali "Kode Pengganti:", ubah ke nama resmi Honda yang tepat berdasarkan kode part / substituted_by).
-2. "category": "fast" (fast moving seperti ban, kampas rem, busi, oli, filter, belt, roller, seal, gasket, rantai, kabel) atau "slow" (body, cover, knalpot, speedometer, fuel pump, lampu, rangka, kelistrikan khusus).
-3. "aliases": 3 sampai 5 istilah sehari-hari bengkel Indonesia huruf kecil (contoh: "ban belakang beat", "kampas rem depan", "batang padi").
+1. "official_name": nama resmi Honda dalam HURUF KAPITAL (jika input diawali "Kode Pengganti:" atau berupa kode angka/alfanumerik substitusi, ubah ke nama resmi Honda yang tepat berdasarkan kode part / substituted_by).
+2. "category": klasifikasikan secara ketat menurut standar bengkel resmi Honda AHASS:
+   - "fast" (Fast Moving - komponen aus rutin & bahan habis pakai servis berkala):
+     * Ban luar/dalam (TIRE, TUBE)
+     * Busi (SPARK PLUG, PLUG SPARK)
+     * Kampas rem cakram & tromol (PAD SET, SHOE SET, BRAKE SHOE)
+     * V-Belt, roller, dan kampas ganda CVT (BELT DRIVE, WEIGHT SET CLUTCH = kampas ganda CVT)
+     * Plat kampas kopling (DISK CLUTCH FRICTION, DISK B CLUTCH FRICTION, DISK COMP CLUTCH FRICTION)
+     * Oli mesin/gardan & cairan/kimia servis rutin termasuk kode pendek AHM (HBF50ML / BRAKE FLUID, ACL70ML / CHAIN LUBE, ACG10GR / CVT GREASE, HGB5GR / MASTER CYL & CLPR SPCL = Honda Genuine Brake Grease 5gr, HIC60ML / INJECTOR CLEANER, HPC480ML / PARTS CLEANER, COOLANT)
+     * Filter udara & saringan bensin (ELEMENT AIR CLEANER, FILTER SET)
+     * Bohlam lampu (BULB), sekring (FUSE, BLADE FUSE), arang dinamo starter (BRUSH SET, BRUSH TERMINAL SET)
+     * Seal servis rutin (SEAL SET FR FORK, OIL SEAL, SEAL BRAKE CAM DUST), kabel gas/rem/kopling (CABLE COMP), rantai roda luar (DRIVE CHAIN, CHAIN KIT), paking servis (GASKET), aki (BATTERY).
+   - "slow" (Slow Moving - komponen struktural, logam keras, bodi, rakitan kelistrikan, & komponen turun mesin/overhaul):
+     * Koil pengapian (COIL ASSY IGN, COIL COMP IGN - JANGAN tertukar dengan OIL!)
+     * Rumah/mangkok kopling logam (OUTER COMP CLUTCH)
+     * Piringan cakram besi (DISK FR BRAKE, DISK RR BRAKE)
+     * Master rem & kaliper (CYLINDER SET MASTER, CALIPER ASSY/SUB ASSY)
+     * Handel rem, pengunci rem, & dudukan handel (LEVER R/L STRG HANDLE, LEVER COMP BRAKE LOCK, BRACKET L BRAKE LEVER)
+     * As paha rem tromol (CAM REAR BRAKE, CAM RR BRAKE), selang rem hidrolik (HOSE COMP RR BRAKE), per rem (SPRING BRAKE)
+     * Komponen internal rantai keteng mesin (SPROCKET CAM CHAIN GUIDE)
+     * Knalpot & pelindung knalpot (MUFFLER, PROTECTOR MUFFLER), bodi/cover/fender/garnish/emblem
+     * Shockbreaker, tabung & as pipa fork depan, segitiga stang (FORK ASSY, PIPE COMP FR FORK, CUSHION ASSY RR, STEM SUB ASSY, CASE BOTTOM)
+     * Pompa bensin (UNIT ASSY FUEL PUMP), speedometer (METER ASSY COMB, LENS), saklar/switch (SWITCH FR/RR STOP, KEY SET, FOB ASSY), relay, stator, ECU/CDI, klakson.
+3. "aliases": 3 sampai 5 istilah sehari-hari bengkel Indonesia huruf kecil (contoh: "ban belakang beat", "kampas rem depan", "gemuk rem kaliper").
 
 Balas HANYA JSON valid:
 {
@@ -135,8 +178,10 @@ Balas HANYA JSON valid:
       const items = Array.isArray(parsed?.items) ? parsed.items : [];
       for (const item of items) {
         if (typeof item?.part_code === 'string') {
-          resultMap.set(item.part_code.trim().toUpperCase(), {
-            part_code: item.part_code.trim().toUpperCase(),
+          const cleanCode = item.part_code.trim().toUpperCase();
+          const compactCode = cleanCode.replace(/[^A-Z0-9]/g, '');
+          const parsedItem: GeminiBatchItem = {
+            part_code: cleanCode,
             official_name:
               typeof item.official_name === 'string'
                 ? item.official_name.trim().toUpperCase()
@@ -148,16 +193,20 @@ Balas HANYA JSON valid:
                   .map((a: string) => a.trim().toLowerCase())
                   .slice(0, 6)
               : [],
-          });
+          };
+          resultMap.set(cleanCode, parsedItem);
+          if (compactCode) {
+            resultMap.set(compactCode, parsedItem);
+          }
         }
       }
-      return { items: resultMap, failed: false, rateLimited: false };
+      return { items: resultMap, modelUsed: model, failed: false, rateLimited: false };
     } catch {
       // Coba model fallback berikutnya
     }
   }
 
-  return { items: resultMap, failed: true, rateLimited: sawRateLimit };
+  return { items: resultMap, modelUsed: null, failed: true, rateLimited: sawRateLimit };
 }
 
 Deno.serve(async (req: Request) => {
@@ -204,13 +253,108 @@ Deno.serve(async (req: Request) => {
     return jsonResponse(req, { error: 'Akses ditolak. Fitur ini khusus admin gudang.' }, 403);
   }
 
-  let requestedBatch = MAX_BATCH_SIZE;
+  let mode: EnrichMode = 'full';
+  let requestedBatch = MAX_FULL_BATCH_SIZE;
+  let uploadItems: AnalyzeUploadRequestItem[] = [];
   try {
-    const body = (await req.json()) as { batchSize?: number };
+    const body = (await req.json()) as {
+      batchSize?: number;
+      mode?: string;
+      items?: AnalyzeUploadRequestItem[];
+    };
+    if (body?.mode === 'analyze_upload') {
+      mode = 'analyze_upload';
+      uploadItems = Array.isArray(body.items)
+        ? body.items.slice(0, MAX_ANALYZE_UPLOAD_BATCH_SIZE)
+        : [];
+    } else if (body?.mode === 'classify_only') {
+      mode = 'classify_only';
+      requestedBatch = MAX_CLASSIFY_ONLY_BATCH_SIZE;
+    }
+    const maxAllowed =
+      mode === 'classify_only' ? MAX_CLASSIFY_ONLY_BATCH_SIZE : MAX_FULL_BATCH_SIZE;
     if (typeof body?.batchSize === 'number' && Number.isFinite(body.batchSize)) {
-      requestedBatch = Math.min(MAX_BATCH_SIZE, Math.max(1, Math.floor(body.batchSize)));
+      requestedBatch = Math.min(maxAllowed, Math.max(1, Math.floor(body.batchSize)));
     }
   } catch {}
+
+  if (mode === 'analyze_upload') {
+    const normalizeKey = (raw: string) => raw.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const batchInput: GeminiInputRow[] = uploadItems
+      .map((item) => {
+        const display = typeof item?.partCode === 'string' ? item.partCode.trim().toUpperCase() : '';
+        const code = normalizeKey(display);
+        const name =
+          typeof item?.officialName === 'string' ? item.officialName.trim().toUpperCase() : '';
+        const sub =
+          typeof item?.substitutedBy === 'string' && item.substitutedBy.trim()
+            ? normalizeKey(item.substitutedBy)
+            : null;
+        return {
+          part_code: code,
+          part_code_display: display || code,
+          official_name: name,
+          substituted_by: sub,
+        };
+      })
+      .filter((row) => Boolean(row.part_code && row.official_name));
+
+    if (batchInput.length === 0) {
+      return jsonResponse(req, { results: [], modelUsed: null });
+    }
+
+    if (!geminiApiKey) {
+      return jsonResponse(
+        req,
+        {
+          errorType: 'ai_error',
+          retryAfterSeconds: 30,
+          message: 'GEMINI_API_KEY belum diatur di Supabase Secrets.',
+        },
+        503
+      );
+    }
+
+    const aiResult = await enrichBatchWithGemini(geminiApiKey, preferredModel, batchInput);
+    if (aiResult.failed) {
+      return jsonResponse(
+        req,
+        {
+          errorType: aiResult.rateLimited ? 'rate_limit' : 'ai_error',
+          retryAfterSeconds: aiResult.rateLimited ? 60 : 30,
+          message: aiResult.rateLimited
+            ? 'Kuota AI sementara tercapai. Hasil batch sebelumnya tetap disimpan dan sisanya memakai klasifikasi standar AHASS lokal.'
+            : 'Layanan AI sedang mengalami gangguan sementara.',
+        },
+        aiResult.rateLimited ? 429 : 502
+      );
+    }
+
+    const results = batchInput.map((row) => {
+      const aiInfo =
+        aiResult.items.get(row.part_code) || aiResult.items.get(row.part_code_display);
+      const needsName =
+        row.official_name.startsWith('KODE PENGGANTI:') ||
+        /^\d{10,12}$/.test(row.official_name.trim());
+      const resolvedOfficialName =
+        needsName && aiInfo?.official_name && !aiInfo.official_name.startsWith('KODE PENGGANTI')
+          ? aiInfo.official_name
+          : row.official_name;
+
+      return {
+        partCode: row.part_code,
+        category:
+          aiInfo?.category === 'fast' || aiInfo?.category === 'slow' ? aiInfo.category : null,
+        officialName: resolvedOfficialName,
+        aliases: aiInfo?.aliases ?? [],
+      };
+    });
+
+    return jsonResponse(req, {
+      results,
+      modelUsed: aiResult.modelUsed || preferredModel,
+    });
+  }
 
   const { data: pendingRows, error: fetchErr } = await supabase
     .from('warehouse_parts')
@@ -265,17 +409,22 @@ Deno.serve(async (req: Request) => {
     aliasesCount: number;
   }> = [];
 
-  // b. Lookup Honda Cengkareng via modul bersama (Store API + HTML/JSON-LD) tanpa menimpa data gudang asli
+  // b. Jika mode === 'full', lookup Honda Cengkareng via modul bersama; jika 'classify_only', simpan klasifikasi & alias secara instan
   for (const row of batch) {
     const aiInfo = aiMap.get(row.part_code);
-    const needsName = row.official_name.startsWith('Kode Pengganti:');
+    const needsName =
+      row.official_name.startsWith('Kode Pengganti:') || /^\d{10,12}$/.test(row.official_name.trim());
     const targetCodes = [row.substituted_by || '', row.part_code_display, row.part_code].filter(Boolean);
-    const lookupRes = await lookupHondaCengkarengCatalog({
-      partCodes: targetCodes,
-      officialName: needsName ? aiInfo?.official_name : row.official_name,
-      keywords: aiInfo?.aliases ?? [],
-      maxResults: 2,
-    });
+
+    const lookupRes =
+      mode === 'full'
+        ? await lookupHondaCengkarengCatalog({
+            partCodes: targetCodes,
+            officialName: needsName ? aiInfo?.official_name : row.official_name,
+            keywords: aiInfo?.aliases ?? [],
+            maxResults: 2,
+          })
+        : { candidates: [], tierUsed: 'none' as const, catalogSearchUrl: '' };
     const best = lookupRes.candidates[0] || null;
     const codeVerified = best ? isStrongPartCodeMatch(best, targetCodes) : false;
 
@@ -283,8 +432,9 @@ Deno.serve(async (req: Request) => {
     const newAliases = aiInfo?.aliases ?? [];
     const mergedAliases = Array.from(new Set([...existingAliases, ...newAliases]));
 
+    const hasExistingPrice = row.price !== null && row.price_source !== 'none';
     const patch: Record<string, unknown> = {
-      ai_enriched: true,
+      ai_enriched: mode === 'full' ? true : hasExistingPrice,
       aliases: mergedAliases,
     };
 

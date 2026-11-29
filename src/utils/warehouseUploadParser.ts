@@ -63,31 +63,55 @@ const MIN_STOCK_HEADER_ALIASES = new Set([
   'minimum',
 ]);
 
-const FAST_MOVING_KEYWORDS = [
-  'TIRE',
-  'BAN',
-  'PAD SET',
-  'SHOE SET',
-  'BRAKE',
-  'SPARK PLUG',
-  'PLUG, SPARK',
-  'BELT',
-  'ROLLER',
-  'WEIGHT SET',
-  'FLUID',
-  'OIL',
-  'LUBE',
-  'CLEANER',
-  'GREASE',
-  'FILTER',
-  'ELEMENT',
-  'BULB',
-  'SEAL',
-  'CABLE',
-  'CHAIN',
-  'GASKET',
-  'DISK, CLUTCH',
-  'CLUTCH',
+const FAST_CHEMICAL_CODES = new Set([
+  'HGB5GR',
+  'HBF50ML',
+  'ACL70ML',
+  'ACG10GR',
+  'HIC60ML',
+  'HPC480ML',
+]);
+
+const FAST_CHEMICAL_PREFIX_REGEX = /^(08232|08234|08CLN|08203)/;
+
+const SLOW_MOVING_EXCLUSION_PATTERNS: readonly RegExp[] = [
+  /\bOUTER\s*COMP\b/,
+  /\bDISK\b.*\bBRAKE\b/,
+  /\bBRACKET\b/,
+  /\bLEVER\b/,
+  /\bCAM,?\s*(?:REAR|RR\.?)\s*BRAKE\b/,
+  /\bHOSE\s*COMP\b/,
+  /\bSPRING\b/,
+  /\bCOIL\b/,
+  /\bCAM\s*CHAIN\b/,
+  /\bSPROCKET\s*CAM\b/,
+  /\bCALIPER\b/,
+  /\bCYLINDER\s*SET\b/,
+  /\bHOLDER\b/,
+  /\bSWITCH\b/,
+  /\bRELAY\b/,
+  /\bFUEL\s*PUMP\b/,
+  /\bPUMP\s*UNIT\b/,
+  /\bMETER\s*ASSY\b/,
+  /\bSPEEDOMETER\b/,
+  /\bMUFFLER\b/,
+  /\bPROTECTOR\b/,
+  /\bFORK\s*ASSY\b/,
+  /\bPIPE\s*COMP\b/,
+  /\bCUSHION\s*ASSY\b/,
+  /\bSTEM\b/,
+  /\bCASE\s*COMP\b/,
+  /\bCOVER\b/,
+];
+
+const FAST_MOVING_PATTERNS: readonly RegExp[] = [
+  /\b(TIRE|TUBE|BAN)\b/,
+  /\b(SPARK\s*PLUG|PLUG,\s*SPARK|BUSI)\b/,
+  /\b(PAD\s*SET|SHOE\s*SET|BRAKE\s*SHOE|SHOE\s*COMP|KAMPAS\s*REM)\b/,
+  /\b(BELT,?\s*DRIVE|V-BELT|WEIGHT\s*SET|ROLLER|DISK,?\s*(?:B\s+|COMP\s+)?CLUTCH(?:\s*FRICTION)?|KAMPAS\s*KOPLING|KAMPAS\s*GANDA)\b/,
+  /\b(OIL|OLI|BRAKE,?\s*FLUID|CHAIN\s*LUBE|CVT\s*GREASE|GREASE|CLEANER|COOLANT)\b/,
+  /\bMASTER\s*CYL\s*&\s*CLPR\s*SPCL\b/,
+  /\b(FILTER\s*SET|ELEMENT|AIR\s*CLEANER|BULB|BOHLAM|FUSE|SEKRING|BRUSH\s*SET|BRUSH\s*TERMINAL|SEAL\s*SET|OIL\s*SEAL|DUST\s*SEAL|SEAL\s*BRAKE\s*CAM|CABLE\s*COMP|DRIVE\s*CHAIN|CHAIN\s*KIT|GASKET|BATTERY|AKI)\b/,
 ];
 
 interface HeaderColumnMap {
@@ -221,26 +245,52 @@ function parseOptionalCategory(raw: unknown): {
 /**
  * Auto-classifier deterministik suku cadang Honda saat kolom kategori tidak tersedia di file Excel.
  */
-export function classifyHondaPartCategory(officialName: string, _partCode?: string): PartCategory {
-  const upper = officialName.toUpperCase();
-  for (const keyword of FAST_MOVING_KEYWORDS) {
-    if (upper.includes(keyword)) {
+export function classifyHondaPartCategory(officialName: string, partCode?: string): PartCategory {
+  const upperName = officialName.trim().toUpperCase();
+  const normalizedCode = partCode ? normalizePartCodeKey(partCode) : '';
+
+  if (
+    normalizedCode &&
+    (FAST_CHEMICAL_CODES.has(normalizedCode) || FAST_CHEMICAL_PREFIX_REGEX.test(normalizedCode))
+  ) {
+    return 'fast';
+  }
+
+  if (upperName.includes('MASTER CYL & CLPR SPCL')) {
+    return 'fast';
+  }
+
+  const isClutchFrictionDisk = /\bDISK,?\s*(?:B\s+|COMP\s+)?CLUTCH\b/.test(upperName);
+  if (!isClutchFrictionDisk) {
+    for (const exclusionPattern of SLOW_MOVING_EXCLUSION_PATTERNS) {
+      if (exclusionPattern.test(upperName)) {
+        return 'slow';
+      }
+    }
+  }
+
+  for (const fastPattern of FAST_MOVING_PATTERNS) {
+    if (fastPattern.test(upperName)) {
       return 'fast';
     }
   }
+
   return 'slow';
 }
 
 /**
  * Mendeteksi apakah isi kolom Nama Part sebenarnya adalah kode substitusi Honda
- * (satu token alfanumerik 9-15 karakter mengandung huruf sekaligus angka, tanpa spasi).
+ * (kode alfanumerik 9-15 karakter mengandung huruf + angka, atau kode Honda numerik murni 10-12 digit).
  */
 export function isHondaSubstitutionCode(rawName: string): boolean {
   const trimmed = rawName.trim();
   if (!trimmed || /\s/.test(trimmed)) return false;
   if (!/^[A-Za-z0-9-]+$/.test(trimmed)) return false;
   const compact = normalizePartCodeKey(trimmed);
-  return compact.length >= 9 && compact.length <= 15 && /[A-Z]/.test(compact) && /[0-9]/.test(compact);
+  if (compact.length < 9 || compact.length > 15) return false;
+  const isAlphanumericCode = /[A-Z]/.test(compact) && /[0-9]/.test(compact);
+  const isPureNumericHondaCode = /^\d{10,12}$/.test(compact);
+  return isAlphanumericCode || isPureNumericHondaCode;
 }
 
 export async function parseWarehouseFile(file: File): Promise<WarehouseParseResult> {
@@ -494,7 +544,8 @@ export async function parseWarehouseFile(file: File): Promise<WarehouseParseResu
     }
 
     const kategori =
-      row.explicitCategory ?? classifyHondaPartCategory(resolvedName, row.kodePart);
+      row.explicitCategory ?? classifyHondaPartCategory(resolvedName, row.normalizedKey);
+    const hasExplicitCategory = row.explicitCategory !== null;
 
     const rackSuggestion = resolveAccessoryApparelRack({
       partCode: row.kodePart,
@@ -519,8 +570,10 @@ export async function parseWarehouseFile(file: File): Promise<WarehouseParseResu
       const chosenCategory =
         row.explicitCategory ??
         (existingIsPlaceholder && !incomingIsPlaceholder
-          ? classifyHondaPartCategory(chosenName, existing.kodePart)
+          ? classifyHondaPartCategory(chosenName, existing.normalizedKey)
           : existing.kategori);
+      const chosenHasExplicitCategory =
+        hasExplicitCategory || Boolean(existing.hasExplicitCategory);
 
       const mergedAliases = Array.from(new Set([...existing.aliases, ...aliasesSet]));
       const existingHasRealRack = existing.kodeRak !== '-' && !existing.isDummyRack;
@@ -550,6 +603,7 @@ export async function parseWarehouseFile(file: File): Promise<WarehouseParseResu
         harga: existing.harga !== null ? existing.harga : row.harga,
         priceSource: existing.harga !== null ? existing.priceSource : row.priceSource,
         kategori: chosenCategory,
+        hasExplicitCategory: chosenHasExplicitCategory,
         stok: existing.stockKnown ? existing.stok : row.stok,
         stokMinimum: existing.stokMinimum !== null ? existing.stokMinimum : row.stokMinimum,
         stockKnown: existing.stockKnown || row.stockKnown,
@@ -568,6 +622,7 @@ export async function parseWarehouseFile(file: File): Promise<WarehouseParseResu
         harga: row.harga,
         priceSource: row.priceSource,
         kategori,
+        hasExplicitCategory,
         stok: row.stok,
         stokMinimum: row.stokMinimum,
         stockKnown: row.stockKnown,

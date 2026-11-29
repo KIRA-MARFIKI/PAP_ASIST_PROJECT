@@ -23,6 +23,7 @@ import { ErrorFallbackPage } from './components/ErrorFallbackPage';
 import { AiNoticeModal, AiNoticeState } from './components/AiNoticeModal';
 import { CategoryCard } from './components/CategoryCard';
 import { HomeRedGradientBackdrop } from './components/HomeRedGradientBackdrop';
+import { MobileQrVerifyPage } from './components/MobileQrVerifyPage';
 import { PromoBanner } from './components/PromoBanner';
 import papLogo from './assets/PAP1_nobackground.webp';
 import { isSupabaseConfigured, supabase } from './lib/supabase';
@@ -68,14 +69,15 @@ const UploadDataModal = lazy(() =>
 const UploadHistoryPanel = lazy(() =>
   import('./components/UploadHistoryPanel').then((m) => ({ default: m.UploadHistoryPanel }))
 );
-const AdminCredentialsModal = lazy(() =>
-  import('./components/AdminCredentialsModal').then((m) => ({ default: m.AdminCredentialsModal }))
+const AdminOnboardingModal = lazy(() =>
+  import('./components/AdminOnboardingModal').then((m) => ({ default: m.AdminOnboardingModal }))
 );
 
 gsap.registerPlugin(Flip);
 
 const HISTORY_STORAGE_KEY = 'pap-asist-search-history';
-const PIN_SESSION_KEY = 'pap-asist-pin-verified-uid';
+const ONBOARDING_BROADCAST_CHANNEL = 'pap_asist_onboarding';
+const EMAIL_VERIFIED_STORAGE_KEY = 'pap_asist_email_verified_at';
 const MAX_HISTORY_ITEMS = 8;
 
 function loadHistory(): string[] {
@@ -138,8 +140,32 @@ export function App() {
   const [hasLoadedUploadModal, setHasLoadedUploadModal] = useState(false);
   const [isUploadHistoryOpen, setIsUploadHistoryOpen] = useState(false);
   const [hasLoadedHistoryPanel, setHasLoadedHistoryPanel] = useState(false);
-  const [isCredentialsOpen, setIsCredentialsOpen] = useState(false);
-  const [hasLoadedCredentialsModal, setHasLoadedCredentialsModal] = useState(false);
+  const [isOnboardingOpen, setIsOnboardingOpen] = useState(false);
+  const [hasLoadedOnboardingModal, setHasLoadedOnboardingModal] = useState(false);
+  const [qrVerifyToken] = useState<string>(() => {
+    if (typeof window === 'undefined') return '';
+    return (new URLSearchParams(window.location.search).get('verify_admin_qr') || '').trim();
+  });
+  const [emailVerifyScreen, setEmailVerifyScreen] = useState<{
+    status: 'verifying' | 'success' | 'error';
+    verifiedEmail?: string;
+    message: string;
+  } | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const tok = (
+      new URLSearchParams(window.location.search).get('verify_admin_email') || ''
+    ).trim();
+    return tok
+      ? {
+          status: 'verifying',
+          message: 'Memverifikasi alamat email baru Anda...',
+        }
+      : null;
+  });
+  const [emailVerifyNotice, setEmailVerifyNotice] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
 
   const pageRef = useRef<HTMLDivElement>(null);
   const searchDockRef = useRef<HTMLDivElement>(null);
@@ -182,67 +208,100 @@ export function App() {
 
   useEffect(() => {
     if (!isSupabaseConfigured || !supabase) return;
-    const client = supabase;
+    const params = new URLSearchParams(window.location.search);
+    const verifyToken = (params.get('verify_admin_email') || '').trim();
+    if (!verifyToken) return;
 
+    window.history.replaceState({}, '', window.location.pathname);
     let active = true;
-
-    const hydrateAdminProfile = async (userId: string, fallbackEmail: string) => {
-      const { data: profile } = await client
-        .from('admin_profiles')
-        .select('full_name, email, role, is_active')
-        .eq('user_id', userId)
-        .maybeSingle();
-
-      if (!active) return;
-      if (profile && profile.is_active) {
-        setAdminSession({
-          userId,
-          nama: profile.full_name,
-          email: profile.email || fallbackEmail,
-          role: profile.role,
-        });
-      }
-    };
-
-    void client.auth.getSession().then(({ data }) => {
-      const user = data.session?.user;
-      if (!user || !active || isPinFlowBusyRef.current) return;
-      try {
-        if (sessionStorage.getItem(PIN_SESSION_KEY) === user.id) {
-          void hydrateAdminProfile(user.id, user.email || '');
+    void supabase.functions
+      .invoke<{ ok?: boolean; verifiedEmail?: string; message?: string }>('admin-onboarding', {
+        body: {
+          action: 'confirm_email_verification',
+          token: verifyToken,
+        },
+      })
+      .then(({ data, error }) => {
+        if (!active) return;
+        if (error || !data?.ok) {
+          setEmailVerifyScreen({
+            status: 'error',
+            message:
+              data?.message ||
+              'Link verifikasi email tidak valid atau sudah kedaluwarsa. Silakan kirim ulang dari halaman registrasi.',
+          });
+          return;
         }
-      } catch {}
-    });
-
-    const { data: subscription } = client.auth.onAuthStateChange((event, session) => {
-      if (!active) return;
-      if (event === 'SIGNED_OUT' || !session?.user) {
+        const verifiedAddr = data.verifiedEmail || '';
         try {
-          sessionStorage.removeItem(PIN_SESSION_KEY);
+          localStorage.setItem(EMAIL_VERIFIED_STORAGE_KEY, String(Date.now()));
         } catch {}
-        setAdminSession(null);
-        setIsAdminOpen(false);
-        setIsUploadOpen(false);
-        setIsUploadHistoryOpen(false);
-        setIsCredentialsOpen(false);
-        return;
-      }
-
-      // Saat login baru berlangsung, tunggu verifikasi PIN 12 digit selesai di LoginModal sebelum mengaktifkan sesi.
-      if (!isPinFlowBusyRef.current && event === 'TOKEN_REFRESHED') {
-        try {
-          if (sessionStorage.getItem(PIN_SESSION_KEY) === session.user.id) {
-            void hydrateAdminProfile(session.user.id, session.user.email || '');
-          }
-        } catch {}
-      }
-    });
+        if (typeof BroadcastChannel !== 'undefined') {
+          try {
+            const bc = new BroadcastChannel(ONBOARDING_BROADCAST_CHANNEL);
+            bc.postMessage({ type: 'EMAIL_VERIFIED', verifiedEmail: verifiedAddr });
+            bc.close();
+          } catch {}
+        }
+        setEmailVerifyScreen({
+          status: 'success',
+          verifiedEmail: verifiedAddr,
+          message:
+            data.message ||
+            `Email ${verifiedAddr} berhasil diverifikasi. Tutup tab ini dan kembali ke tab PaP Asist untuk melanjutkan ke langkah berikutnya.`,
+        });
+      });
 
     return () => {
       active = false;
-      subscription.subscription.unsubscribe();
     };
   }, []);
+
+  const lockAndClearAdminSession = useCallback(() => {
+    setAdminSession(null);
+    setIsAdminOpen(false);
+    setIsUploadOpen(false);
+    setIsUploadHistoryOpen(false);
+    setIsOnboardingOpen(false);
+    if (isSupabaseConfigured && supabase) {
+      void supabase.auth.signOut().catch(() => {});
+    }
+  }, []);
+
+  const sessionLockState: 'locked' | 'onboarding_in_progress' | 'authenticated_dashboard' =
+    !adminSession
+      ? 'locked'
+      : isOnboardingOpen || Boolean(adminSession.requiresOnboarding)
+        ? 'onboarding_in_progress'
+        : 'authenticated_dashboard';
+
+  useEffect(() => {
+    if (sessionLockState === 'locked') return;
+
+    const handleVisibilityChange = () => {
+      // Do NOT sign out while onboarding_in_progress so admin can open Gmail or scan QR on phone
+      if (
+        document.visibilityState === 'hidden' &&
+        sessionLockState === 'authenticated_dashboard'
+      ) {
+        lockAndClearAdminSession();
+      }
+    };
+
+    const handlePageLeave = () => {
+      lockAndClearAdminSession();
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pagehide', handlePageLeave);
+    window.addEventListener('beforeunload', handlePageLeave);
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pagehide', handlePageLeave);
+      window.removeEventListener('beforeunload', handlePageLeave);
+    };
+  }, [sessionLockState, lockAndClearAdminSession]);
 
   useEffect(() => {
     if (!adminSession) {
@@ -632,32 +691,31 @@ export function App() {
     handleClearImage();
   };
 
-  const handleLoginSuccess = (session: AdminSession) => {
-    if (session.userId) {
-      try {
-        sessionStorage.setItem(PIN_SESSION_KEY, session.userId);
-      } catch {}
-    }
+  const handleLoginSuccess = (session: AdminSession, requiresOnboarding: boolean) => {
     setAdminSession(session);
     setIsLoginOpen(false);
     setIsTableOpen(false);
     setIsNotifOpen(false);
-    setHasLoadedAdminPanel(true);
-    setIsAdminOpen(true);
+    if (requiresOnboarding) {
+      setIsAdminOpen(false);
+      setHasLoadedOnboardingModal(true);
+      setIsOnboardingOpen(true);
+    } else {
+      setIsOnboardingOpen(false);
+      setHasLoadedAdminPanel(true);
+      setIsAdminOpen(true);
+    }
   };
 
   const handleLogout = async () => {
-    try {
-      sessionStorage.removeItem(PIN_SESSION_KEY);
-    } catch {}
     if (isSupabaseConfigured && supabase) {
-      await supabase.auth.signOut();
+      await supabase.auth.signOut().catch(() => {});
     }
     setAdminSession(null);
     setIsAdminOpen(false);
     setIsUploadOpen(false);
     setIsUploadHistoryOpen(false);
-    setIsCredentialsOpen(false);
+    setIsOnboardingOpen(false);
   };
 
   const handleProcessUpload = useCallback(
@@ -745,6 +803,54 @@ export function App() {
     );
   }
 
+  if (qrVerifyToken) {
+    return <MobileQrVerifyPage token={qrVerifyToken} />;
+  }
+
+  if (emailVerifyScreen) {
+    return (
+      <div className="relative flex min-h-screen flex-col items-center justify-center bg-white px-4 py-12 text-[#18181B]">
+        <WatermarkOverlay />
+        <main className="relative z-20 flex w-full max-w-md flex-col items-center rounded-[8px] border border-[#E4E4E7] bg-white p-6 text-center shadow-[0_12px_32px_rgba(0,0,0,0.08)]">
+          <div className="flex h-14 w-[180px] items-center justify-center overflow-hidden">
+            <img
+              src={papLogo}
+              alt="PaP Asist"
+              width={2000}
+              height={2000}
+              className="h-[220px] w-[220px] max-w-none select-none object-contain"
+            />
+          </div>
+          <span
+            className={`mt-3 inline-flex items-center rounded-[6px] border px-2.5 py-0.5 text-xs font-bold ${
+              emailVerifyScreen.status === 'success'
+                ? 'border-[#166534]/30 bg-[#F0FDF4] text-[#166534]'
+                : emailVerifyScreen.status === 'error'
+                  ? 'border-[#CC0000]/30 bg-[#FEF2F2] text-[#CC0000]'
+                  : 'border-[#E4E4E7] bg-[#FAFAFA] text-[#52525B]'
+            }`}
+          >
+            {emailVerifyScreen.status === 'success'
+              ? 'Verifikasi Email Berhasil'
+              : emailVerifyScreen.status === 'error'
+                ? 'Verifikasi Email Gagal'
+                : 'Memproses Verifikasi'}
+          </span>
+          <p className="mt-3 text-sm leading-relaxed text-[#3F3F46]">
+            {emailVerifyScreen.message}
+          </p>
+          <button
+            type="button"
+            onClick={() => setEmailVerifyScreen(null)}
+            className="mt-5 min-h-[44px] w-full cursor-pointer rounded-[8px] bg-[#CC0000] px-4 py-2.5 text-sm font-semibold text-white transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#CC0000]"
+          >
+            Kembali ke PaP Asist
+          </button>
+        </main>
+      </div>
+    );
+  }
+
   if (isNotFoundRoute) {
     return (
       <ErrorFallbackPage
@@ -818,8 +924,13 @@ export function App() {
               setIsNotifOpen(false);
               setIsTableOpen(false);
               if (adminSession) {
-                setHasLoadedAdminPanel(true);
-                setIsAdminOpen(true);
+                if (adminSession.requiresOnboarding) {
+                  setHasLoadedOnboardingModal(true);
+                  setIsOnboardingOpen(true);
+                } else {
+                  setHasLoadedAdminPanel(true);
+                  setIsAdminOpen(true);
+                }
               } else {
                 setIsLoginOpen(true);
               }
@@ -880,6 +991,26 @@ export function App() {
         }`}
       >
         <h1 className="sr-only">PaP Asist</h1>
+
+        {emailVerifyNotice && (
+          <div
+            role="status"
+            className={`mb-5 flex items-center justify-between gap-3 rounded-[8px] border px-4 py-3 text-xs sm:text-sm font-medium ${
+              emailVerifyNotice.type === 'success'
+                ? 'border-[#166534]/30 bg-[#F0FDF4] text-[#166534]'
+                : 'border-[#CC0000]/30 bg-[#FEF2F2] text-[#991B1B]'
+            }`}
+          >
+            <span>{emailVerifyNotice.message}</span>
+            <button
+              type="button"
+              onClick={() => setEmailVerifyNotice(null)}
+              className="min-h-[36px] shrink-0 cursor-pointer rounded-[6px] border border-current/25 bg-white px-2.5 py-1 text-xs font-semibold text-[#18181B] hover:bg-[#F4F4F5]"
+            >
+              Tutup
+            </button>
+          </div>
+        )}
 
         {!hasSearched && (
           <div className="mb-6 flex flex-col items-center text-center">
@@ -1156,10 +1287,6 @@ export function App() {
               setHasLoadedHistoryPanel(true);
               setIsUploadHistoryOpen(true);
             }}
-            onOpenCredentials={() => {
-              setHasLoadedCredentialsModal(true);
-              setIsCredentialsOpen(true);
-            }}
             onRunEnrichBatch={async () => {
               const batchRes = await triggerEnrichPartsBatch(10);
               const refreshed = await fetchAllParts();
@@ -1178,6 +1305,7 @@ export function App() {
         {hasLoadedUploadModal && (
           <UploadDataModal
             isOpen={isUploadOpen}
+            existingParts={parts}
             onClose={() => setIsUploadOpen(false)}
             onProcessUpload={handleProcessUpload}
             onOpenHistory={() => {
@@ -1196,13 +1324,24 @@ export function App() {
           />
         )}
 
-        {hasLoadedCredentialsModal && (
-          <AdminCredentialsModal
-            isOpen={isCredentialsOpen}
+        {hasLoadedOnboardingModal && (
+          <AdminOnboardingModal
+            isOpen={isOnboardingOpen}
             session={adminSession}
-            onClose={() => setIsCredentialsOpen(false)}
-            onCredentialsUpdated={(updatedEmail) => {
-              setAdminSession((prev) => (prev ? { ...prev, email: updatedEmail } : prev));
+            onCancelAndLogout={(cancelReason) => {
+              void handleLogout();
+              if (cancelReason) {
+                setEmailVerifyNotice({
+                  type: 'error',
+                  message: cancelReason,
+                });
+              }
+            }}
+            onOnboardingCompleted={(updatedSession) => {
+              setAdminSession({ ...updatedSession, requiresOnboarding: false });
+              setIsOnboardingOpen(false);
+              setHasLoadedAdminPanel(true);
+              setIsAdminOpen(true);
             }}
           />
         )}
