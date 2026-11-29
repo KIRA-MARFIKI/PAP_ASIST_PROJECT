@@ -1,10 +1,10 @@
 /**
- * Utilitas watermarking terpusat untuk proteksi merek PaP Asist (PAP10.webp).
+ * Utilitas watermarking terpusat untuk proteksi merek PaP Asist (Pap.webp).
  * Semua fitur tangkapan kamera, unduhan gambar, maupun ekspor laporan (CSV/PDF/gambar)
  * di masa depan wajib menggunakan helper di file ini sebelum output disimpan atau diunduh.
  */
 
-const DEFAULT_WATERMARK_SRC = '/PAP10.webp';
+const DEFAULT_WATERMARK_SRC = '/Pap.webp';
 
 let cachedSpritePromise: Promise<HTMLCanvasElement> | null = null;
 let cachedSpriteSrc = '';
@@ -19,7 +19,7 @@ function loadImage(src: string): Promise<HTMLImageElement> {
   });
 }
 
-// Konversi latar putih solid pada PAP10.webp menjadi transparan agar stempel menyatu di foto terang maupun gelap.
+// Konversi latar putih solid pada Pap.webp menjadi transparan agar stempel menyatu di foto terang maupun gelap.
 async function getTransparentWatermarkSprite(watermarkSrc: string): Promise<HTMLCanvasElement> {
   if (cachedSpritePromise && cachedSpriteSrc === watermarkSrc) {
     return cachedSpritePromise;

@@ -119,7 +119,7 @@ export function ResultCard({ part }: ResultCardProps) {
               {part.priceSource === 'cengkareng' && (
                 <div className="inline-flex items-center gap-1.5 rounded-[6px] border border-[#E5E7EB] bg-[#F7F7F8] px-2 py-1 text-[11px] font-medium text-[#3F3F46]">
                   <img
-                    src="/PAP10.webp"
+                    src="/Pap.webp"
                     alt=""
                     aria-hidden="true"
                     className="h-3.5 w-3.5 shrink-0 object-contain opacity-75"

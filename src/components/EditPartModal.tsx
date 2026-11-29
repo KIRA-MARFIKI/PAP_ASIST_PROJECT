@@ -12,11 +12,14 @@ import {
   ACCESSORY_APPAREL_RACKS,
   RACK_BY_CODE,
   resolveAccessoryApparelRack,
+  WarehouseRackDefinition,
 } from '../utils/rackRules';
+import { fetchWarehouseRacks } from '../services/partsRepository';
 import { SurfaceWatermark } from './WatermarkOverlay';
 
 interface EditPartModalProps {
   part: PartItem | null;
+  racks?: readonly WarehouseRackDefinition[];
   onClose: () => void;
   onSave: (payload: SinglePartUpdatePayload) => Promise<void>;
 }
@@ -31,7 +34,7 @@ interface EditErrors {
 
 const MANUAL_RACK_VALUE = '__MANUAL__';
 
-export function EditPartModal({ part, onClose, onSave }: EditPartModalProps) {
+export function EditPartModal({ part, racks, onClose, onSave }: EditPartModalProps) {
   const isOpen = Boolean(part);
   const lastPartRef = useRef<PartItem | null>(part);
   if (part) {
@@ -44,6 +47,9 @@ export function EditPartModal({ part, onClose, onSave }: EditPartModalProps) {
   const photoInputRef = useRef<HTMLInputElement>(null);
   const shouldRender = useAnimatedPresence(isOpen, backdropRef, dialogRef);
 
+  const [liveRacks, setLiveRacks] = useState<readonly WarehouseRackDefinition[]>(
+    racks && racks.length > 0 ? racks : ACCESSORY_APPAREL_RACKS
+  );
   const [namaResmi, setNamaResmi] = useState('');
   const [rackSelectValue, setRackSelectValue] = useState('-');
   const [manualRackText, setManualRackText] = useState('');
@@ -60,20 +66,40 @@ export function EditPartModal({ part, onClose, onSave }: EditPartModalProps) {
   const [errors, setErrors] = useState<EditErrors>({});
   const [isSaving, setIsSaving] = useState(false);
 
+  useEffect(() => {
+    if (racks && racks.length > 0) {
+      setLiveRacks(racks);
+      return;
+    }
+    if (!isOpen) return;
+    let active = true;
+    void fetchWarehouseRacks().then((fetched) => {
+      if (active && fetched.length > 0) {
+        setLiveRacks(fetched);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [racks, isOpen]);
+
+  const activeRacks = racks && racks.length > 0 ? racks : liveRacks;
+
   const rackGroups = useMemo(() => {
     return {
-      wallDisplay: ACCESSORY_APPAREL_RACKS.filter((r) => r.zone === 'wall_display'),
-      etalase: ACCESSORY_APPAREL_RACKS.filter((r) => r.zone === 'etalase'),
-      aquarium: ACCESSORY_APPAREL_RACKS.filter((r) => r.zone === 'aquarium'),
-      ruangB1: ACCESSORY_APPAREL_RACKS.filter((r) => r.aisle === 'B-01'),
-      ruangB2: ACCESSORY_APPAREL_RACKS.filter((r) => r.aisle === 'B-02'),
+      wallDisplay: activeRacks.filter((r) => r.zone === 'wall_display'),
+      etalase: activeRacks.filter((r) => r.zone === 'etalase'),
+      aquarium: activeRacks.filter((r) => r.zone === 'aquarium'),
+      ruangB1: activeRacks.filter((r) => r.aisle === 'B-01'),
+      ruangB2: activeRacks.filter((r) => r.aisle === 'B-02'),
     };
-  }, []);
+  }, [activeRacks]);
 
   useEffect(() => {
     if (!part) return;
     const rawRack = (part.kodeRak || '-').trim();
-    const isStandardizedRack = rawRack === '-' || RACK_BY_CODE.has(rawRack);
+    const isStandardizedRack =
+      rawRack === '-' || RACK_BY_CODE.has(rawRack) || activeRacks.some((r) => r.rackCode === rawRack);
 
     setNamaResmi(part.namaResmi);
     setRackSelectValue(isStandardizedRack ? rawRack : MANUAL_RACK_VALUE);
@@ -90,7 +116,7 @@ export function EditPartModal({ part, onClose, onSave }: EditPartModalProps) {
     setPhotoPreviewUrl(null);
     setErrors({});
     setIsSaving(false);
-  }, [part]);
+  }, [part, activeRacks]);
 
   useEffect(() => {
     return () => {

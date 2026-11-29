@@ -1,17 +1,30 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import gsap from 'gsap';
 import { CloudDownload, FileClock, KeyRound, LayoutGrid, LogOut, Pencil, Upload, X } from 'lucide-react';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import {
   EnrichBatchResult,
   PartItem,
   SinglePartUpdatePayload,
   StockStatus,
 } from '../types/part';
-import { formatRupiah, getStockStatus, normalizePartCodeKey } from '../services/partsRepository';
+import {
+  fetchWarehouseRacks,
+  formatRupiah,
+  getStockStatus,
+  normalizePartCodeKey,
+} from '../services/partsRepository';
+import { createPartPlaceholder } from '../utils/partPlaceholder';
+import { ACCESSORY_APPAREL_RACKS, WarehouseRackDefinition } from '../utils/rackRules';
 import { AdminSession } from './LoginModal';
-import { EditPartModal } from './EditPartModal';
-import { RackMapModal } from './RackMapModal';
 import { SurfaceWatermark } from './WatermarkOverlay';
+
+const EditPartModal = lazy(() =>
+  import('./EditPartModal').then((m) => ({ default: m.EditPartModal }))
+);
+const RackMapModal = lazy(() =>
+  import('./RackMapModal').then((m) => ({ default: m.RackMapModal }))
+);
 
 type AdminTab = 'all' | 'fast' | 'slow';
 type StatusFilter = 'all' | StockStatus;
@@ -72,12 +85,23 @@ export function AdminAsistPanel({
   const [filterText, setFilterText] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [editingPart, setEditingPart] = useState<PartItem | null>(null);
+  const [hasLoadedEditModal, setHasLoadedEditModal] = useState(false);
   const [isRackMapOpen, setIsRackMapOpen] = useState(false);
+  const [hasLoadedRackMap, setHasLoadedRackMap] = useState(false);
+  const [warehouseRacks, setWarehouseRacks] = useState<readonly WarehouseRackDefinition[]>(
+    ACCESSORY_APPAREL_RACKS
+  );
   const [isEnriching, setIsEnriching] = useState(false);
   const [enrichFeedback, setEnrichFeedback] = useState<{
     type: 'success' | 'error';
     text: string;
   } | null>(null);
+
+  const lastSessionRef = useRef<AdminSession | null>(session);
+  if (session) {
+    lastSessionRef.current = session;
+  }
+  const activeSession = session ?? lastSessionRef.current;
 
   const backdropRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -86,6 +110,26 @@ export function AdminAsistPanel({
   const allTabRef = useRef<HTMLButtonElement>(null);
   const fastTabRef = useRef<HTMLButtonElement>(null);
   const slowTabRef = useRef<HTMLButtonElement>(null);
+
+  const shouldRender = useAnimatedPresence(
+    isOpen && Boolean(session),
+    backdropRef,
+    panelRef,
+    'slide-right'
+  );
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let active = true;
+    void fetchWarehouseRacks().then((fetched) => {
+      if (active && fetched.length > 0) {
+        setWarehouseRacks(fetched);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -97,24 +141,6 @@ export function AdminAsistPanel({
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onClose]);
-
-  useEffect(() => {
-    const panel = panelRef.current;
-    const backdrop = backdropRef.current;
-    if (!isOpen || !panel || !backdrop) return;
-
-    const mm = gsap.matchMedia();
-    mm.add('(prefers-reduced-motion: no-preference)', () => {
-      gsap.fromTo(backdrop, { opacity: 0 }, { opacity: 1, duration: 0.22, ease: 'power2.out' });
-      gsap.fromTo(panel, { x: '100%' }, { x: '0%', duration: 0.3, ease: 'power3.out' });
-    });
-    mm.add('(prefers-reduced-motion: reduce)', () => {
-      gsap.set(backdrop, { opacity: 1 });
-      gsap.set(panel, { x: '0%' });
-    });
-
-    return () => mm.revert();
-  }, [isOpen]);
 
   useEffect(() => {
     if (!enrichFeedback || !feedbackRef.current) return;
@@ -132,7 +158,7 @@ export function AdminAsistPanel({
   }, [enrichFeedback]);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || !shouldRender) return;
 
     const updateIndicator = (animate: boolean) => {
       const indicator = tabIndicatorRef.current;
@@ -170,7 +196,7 @@ export function AdminAsistPanel({
         gsap.killTweensOf(tabIndicatorRef.current);
       }
     };
-  }, [activeTab, isOpen]);
+  }, [activeTab, isOpen, shouldRender]);
 
   const summary = useMemo(() => {
     let fastCount = 0;
@@ -250,7 +276,7 @@ export function AdminAsistPanel({
     }
   };
 
-  if (!isOpen || !session) return null;
+  if (!shouldRender || !activeSession) return null;
 
   return (
     <div
@@ -277,7 +303,7 @@ export function AdminAsistPanel({
                   Admin Asist
                 </h2>
                 <span className="truncate text-xs sm:text-sm font-medium text-[#52525B]">
-                  {session.nama}
+                  {activeSession.nama}
                 </span>
               </div>
               <p className="mt-0.5 text-xs text-[#52525B]">
@@ -316,7 +342,10 @@ export function AdminAsistPanel({
 
               <button
                 type="button"
-                onClick={() => setIsRackMapOpen(true)}
+                onClick={() => {
+                  setHasLoadedRackMap(true);
+                  setIsRackMapOpen(true);
+                }}
                 aria-label="Peta Rak Aksesoris dan Apparel"
                 title="Peta Rak Aksesoris & Apparel"
                 className="flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-[8px] border border-[#E4E4E7] bg-white text-[#18181B] transition-colors hover:bg-[#F4F4F5] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#CC0000]"
@@ -560,6 +589,10 @@ export function AdminAsistPanel({
                             <img
                               src={part.foto}
                               alt={part.namaResmi}
+                              onError={(e) => {
+                                e.currentTarget.onerror = null;
+                                e.currentTarget.src = createPartPlaceholder(part.namaResmi);
+                              }}
                               className="h-full w-full object-cover"
                             />
                             <SurfaceWatermark variant="compact" />
@@ -619,7 +652,10 @@ export function AdminAsistPanel({
                         <td className="px-4 py-3 text-right">
                           <button
                             type="button"
-                            onClick={() => setEditingPart(part)}
+                            onClick={() => {
+                              setHasLoadedEditModal(true);
+                              setEditingPart(part);
+                            }}
                             aria-label={`Edit part ${part.namaResmi}`}
                             title="Edit cepat part"
                             className="inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-[8px] border border-[#E4E4E7] bg-white text-[#18181B] transition-colors hover:bg-[#F4F4F5] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#CC0000]"
@@ -637,23 +673,31 @@ export function AdminAsistPanel({
         </div>
       </div>
 
-      <EditPartModal
-        part={editingPart}
-        onClose={() => setEditingPart(null)}
-        onSave={async (payload) => {
-          await onSaveSinglePart(payload);
-          setEnrichFeedback({
-            type: 'success',
-            text: 'Data part berhasil diperbarui.',
-          });
-        }}
-      />
+      <Suspense fallback={null}>
+        {hasLoadedEditModal && (
+          <EditPartModal
+            part={editingPart}
+            racks={warehouseRacks}
+            onClose={() => setEditingPart(null)}
+            onSave={async (payload) => {
+              await onSaveSinglePart(payload);
+              setEnrichFeedback({
+                type: 'success',
+                text: 'Data part berhasil diperbarui.',
+              });
+            }}
+          />
+        )}
 
-      <RackMapModal
-        isOpen={isRackMapOpen}
-        parts={parts}
-        onClose={() => setIsRackMapOpen(false)}
-      />
+        {hasLoadedRackMap && (
+          <RackMapModal
+            isOpen={isRackMapOpen}
+            parts={parts}
+            racks={warehouseRacks}
+            onClose={() => setIsRackMapOpen(false)}
+          />
+        )}
+      </Suspense>
     </div>
   );
 }

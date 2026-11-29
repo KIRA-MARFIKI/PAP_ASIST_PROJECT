@@ -19,7 +19,12 @@ import {
   UploadRowError,
   WarehouseStockStatus,
 } from '../types/part';
-import { RACK_BY_CODE } from '../utils/rackRules';
+import {
+  ACCESSORY_APPAREL_RACKS,
+  RACK_BY_CODE,
+  RackZone,
+  WarehouseRackDefinition,
+} from '../utils/rackRules';
 
 const UPSERT_BATCH_SIZE = 500;
 const FETCH_PAGE_SIZE = 1000;
@@ -583,6 +588,74 @@ export async function updateSinglePart(
       foto: uploadedPhotoUrl || part.foto,
     };
   });
+}
+
+interface SupabaseWarehouseRackRow {
+  rack_code: string;
+  zone: string;
+  zone_label: string;
+  aisle: string | null;
+  slot_number: number | null;
+  scope: string | null;
+  allowed_items_summary: string;
+  sort_order: number | null;
+}
+
+export async function fetchWarehouseRacks(): Promise<readonly WarehouseRackDefinition[]> {
+  if (!isSupabaseConfigured || !supabase) {
+    return ACCESSORY_APPAREL_RACKS;
+  }
+
+  const { data, error } = await supabase
+    .from('warehouse_racks')
+    .select(
+      'rack_code, zone, zone_label, aisle, slot_number, scope, allowed_items_summary, sort_order'
+    )
+    .order('sort_order', { ascending: true });
+
+  if (error || !Array.isArray(data) || data.length === 0) {
+    return ACCESSORY_APPAREL_RACKS;
+  }
+
+  const mapped: WarehouseRackDefinition[] = (data as SupabaseWarehouseRackRow[])
+    .filter((r) => Boolean(r.rack_code && r.zone))
+    .map((r, index) => {
+      const zone: RackZone =
+        r.zone === 'wall_display' ||
+        r.zone === 'etalase' ||
+        r.zone === 'aquarium' ||
+        r.zone === 'ruang_b'
+          ? r.zone
+          : 'ruang_b';
+      const zoneLabel: WarehouseRackDefinition['zoneLabel'] =
+        r.zone_label === 'Wall Display' ||
+        r.zone_label === 'Etalase Pajangan' ||
+        r.zone_label === 'Aquarium Part' ||
+        r.zone_label === 'Ruang B'
+          ? r.zone_label
+          : zone === 'wall_display'
+            ? 'Wall Display'
+            : zone === 'etalase'
+              ? 'Etalase Pajangan'
+              : zone === 'aquarium'
+                ? 'Aquarium Part'
+                : 'Ruang B';
+      const aisle: WarehouseRackDefinition['aisle'] =
+        r.aisle === 'B-01' || r.aisle === 'B-02' ? r.aisle : null;
+
+      return {
+        rackCode: r.rack_code,
+        zone,
+        zoneLabel,
+        aisle,
+        slotNumber: typeof r.slot_number === 'number' ? r.slot_number : index + 1,
+        scope: 'aksesoris_apparel',
+        allowedItemsSummary: r.allowed_items_summary || '',
+        sortOrder: typeof r.sort_order === 'number' ? r.sort_order : index + 1,
+      };
+    });
+
+  return mapped.length > 0 ? mapped : ACCESSORY_APPAREL_RACKS;
 }
 
 export function formatRupiah(amount: number): string {

@@ -50,11 +50,11 @@ export function SearchLoadingState({ mode }: SearchLoadingStateProps) {
       <div className="flex items-center gap-3.5">
         <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[8px] border border-[#E4E4E7] bg-[#FAFAFA]">
           <img
-            src="/PAP10.webp"
+            src="/Pap.webp"
             alt=""
             aria-hidden="true"
-            width={1696}
-            height={2528}
+            width={240}
+            height={360}
             className="h-7 w-auto object-contain mix-blend-multiply"
           />
         </div>

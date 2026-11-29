@@ -7,6 +7,8 @@
  * to lock CORS strictly to your production domain(s).
  */
 
+const DEFAULT_PRODUCTION_ORIGIN = 'https://pap-asist-project.pap-asist.workers.dev';
+
 const LOCAL_DEV_ORIGINS = [
   'http://localhost:5173',
   'http://localhost:5174',
@@ -25,19 +27,15 @@ export function getCorsHeaders(req: Request): Record<string, string> {
         .filter(Boolean)
     : [];
 
-  let allowOrigin = '*';
+  const allowedSet = new Set([
+    ...LOCAL_DEV_ORIGINS,
+    DEFAULT_PRODUCTION_ORIGIN,
+    ...configuredOrigins,
+  ]);
 
-  if (configuredOrigins.length > 0) {
-    const allowedSet = new Set([...LOCAL_DEV_ORIGINS, ...configuredOrigins]);
-    if (requestOrigin && allowedSet.has(requestOrigin)) {
-      allowOrigin = requestOrigin;
-    } else {
-      allowOrigin = configuredOrigins[0];
-    }
-  } else if (requestOrigin) {
-    // Dev stage fallback when ALLOWED_ORIGINS is not yet set in Supabase Secrets.
-    allowOrigin = requestOrigin;
-  }
+  const fallbackOrigin = configuredOrigins[0] || DEFAULT_PRODUCTION_ORIGIN;
+  const allowOrigin =
+    requestOrigin && allowedSet.has(requestOrigin) ? requestOrigin : fallbackOrigin;
 
   return {
     'Access-Control-Allow-Origin': allowOrigin,

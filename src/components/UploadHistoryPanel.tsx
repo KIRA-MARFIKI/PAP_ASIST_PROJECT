@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import gsap from 'gsap';
 import { ChevronDown, ChevronUp, X } from 'lucide-react';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { UploadHistoryRecord } from '../types/part';
 import { SurfaceWatermark } from './WatermarkOverlay';
 
@@ -61,6 +61,7 @@ export function UploadHistoryPanel({
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const backdropRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+  const shouldRender = useAnimatedPresence(isOpen, backdropRef, panelRef, 'slide-right');
 
   useEffect(() => {
     if (!isOpen) return;
@@ -74,26 +75,7 @@ export function UploadHistoryPanel({
     return () => document.removeEventListener('keydown', handleKeyDown, true);
   }, [isOpen, onClose]);
 
-  useEffect(() => {
-    if (!isOpen) return;
-    const backdrop = backdropRef.current;
-    const panel = panelRef.current;
-    if (!backdrop || !panel) return;
-
-    const mm = gsap.matchMedia();
-    mm.add('(prefers-reduced-motion: no-preference)', () => {
-      gsap.fromTo(backdrop, { opacity: 0 }, { opacity: 1, duration: 0.2, ease: 'power2.out' });
-      gsap.fromTo(panel, { x: '100%' }, { x: '0%', duration: 0.28, ease: 'power3.out' });
-    });
-    mm.add('(prefers-reduced-motion: reduce)', () => {
-      gsap.set(backdrop, { opacity: 1 });
-      gsap.set(panel, { x: '0%' });
-    });
-
-    return () => mm.revert();
-  }, [isOpen]);
-
-  if (!isOpen) return null;
+  if (!shouldRender) return null;
 
   const toggleExpand = (id: string) => {
     setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));

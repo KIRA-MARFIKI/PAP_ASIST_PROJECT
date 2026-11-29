@@ -16,6 +16,8 @@ const MAX_AI_CALLS_PER_MIN_PER_IP = 15;
 const IP_WINDOW_MS = 60_000;
 const GEMINI_TIMEOUT_MS = 15_000;
 const FALLBACK_FREE_MODELS = [
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-flash',
   'gemini-3.5-flash-lite',
   'gemini-3.1-flash-lite',
   'gemini-3.8-flash',
@@ -340,9 +342,7 @@ async function callGeminiFreeTier(
         try {
           const parsedErr = JSON.parse(errText);
           lastErrorDetail = parsedErr?.error?.message || lastErrorDetail;
-        } catch {
-          // Gunakan detail default
-        }
+        } catch {}
         continue;
       }
 
@@ -594,7 +594,7 @@ Deno.serve(async (req: Request) => {
   }
 
   const geminiApiKey = (Deno.env.get('GEMINI_API_KEY') || '').trim();
-  const preferredModel = (Deno.env.get('GEMINI_MODEL') || 'gemini-3.5-flash-lite').trim();
+  const preferredModel = (Deno.env.get('GEMINI_MODEL') || 'gemini-2.5-flash-lite').trim();
   const supabaseUrl = (Deno.env.get('SUPABASE_URL') || '').trim();
   const supabaseServiceKey = (Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '').trim();
 

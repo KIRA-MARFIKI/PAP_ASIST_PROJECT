@@ -8,6 +8,8 @@ import {
 const MAX_BATCH_SIZE = 10;
 const GEMINI_TIMEOUT_MS = 20_000;
 const FALLBACK_FREE_MODELS = [
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-flash',
   'gemini-3.5-flash-lite',
   'gemini-3.1-flash-lite',
   'gemini-3.8-flash',
@@ -170,7 +172,7 @@ Deno.serve(async (req: Request) => {
   const supabaseUrl = (Deno.env.get('SUPABASE_URL') || '').trim();
   const supabaseServiceKey = (Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '').trim();
   const geminiApiKey = (Deno.env.get('GEMINI_API_KEY') || '').trim();
-  const preferredModel = (Deno.env.get('GEMINI_MODEL') || 'gemini-3.5-flash-lite').trim();
+  const preferredModel = (Deno.env.get('GEMINI_MODEL') || 'gemini-2.5-flash-lite').trim();
 
   if (!supabaseUrl || !supabaseServiceKey) {
     return jsonResponse(req, { error: 'Konfigurasi server belum lengkap.' }, 500);
@@ -208,9 +210,7 @@ Deno.serve(async (req: Request) => {
     if (typeof body?.batchSize === 'number' && Number.isFinite(body.batchSize)) {
       requestedBatch = Math.min(MAX_BATCH_SIZE, Math.max(1, Math.floor(body.batchSize)));
     }
-  } catch {
-    // Gunakan batchSize default 10
-  }
+  } catch {}
 
   const { data: pendingRows, error: fetchErr } = await supabase
     .from('warehouse_parts')

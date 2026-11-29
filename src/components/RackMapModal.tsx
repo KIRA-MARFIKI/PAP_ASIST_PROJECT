@@ -7,12 +7,15 @@ import {
   ACCESSORY_APPAREL_RACKS,
   RackZone,
   resolveAccessoryApparelRack,
+  WarehouseRackDefinition,
 } from '../utils/rackRules';
+import { fetchWarehouseRacks } from '../services/partsRepository';
 import { SurfaceWatermark } from './WatermarkOverlay';
 
 interface RackMapModalProps {
   isOpen: boolean;
   parts: PartItem[];
+  racks?: readonly WarehouseRackDefinition[];
   onClose: () => void;
 }
 
@@ -26,9 +29,12 @@ const ZONE_TABS: readonly { id: ZoneTabId; label: string }[] = [
   { id: 'ruang_b', label: 'Ruang B' },
 ];
 
-export function RackMapModal({ isOpen, parts, onClose }: RackMapModalProps) {
+export function RackMapModal({ isOpen, parts, racks, onClose }: RackMapModalProps) {
   const [activeZone, setActiveZone] = useState<ZoneTabId>('all');
   const [testInput, setTestInput] = useState('');
+  const [liveRacks, setLiveRacks] = useState<readonly WarehouseRackDefinition[]>(
+    racks && racks.length > 0 ? racks : ACCESSORY_APPAREL_RACKS
+  );
 
   const backdropRef = useRef<HTMLDivElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -105,15 +111,34 @@ export function RackMapModal({ isOpen, parts, onClose }: RackMapModalProps) {
     });
   }, [testInput]);
 
+  useEffect(() => {
+    if (racks && racks.length > 0) {
+      setLiveRacks(racks);
+      return;
+    }
+    if (!isOpen) return;
+    let active = true;
+    void fetchWarehouseRacks().then((fetched) => {
+      if (active && fetched.length > 0) {
+        setLiveRacks(fetched);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [racks, isOpen]);
+
+  const activeRacks = racks && racks.length > 0 ? racks : liveRacks;
+
   const zonesData = useMemo(() => {
     return {
-      wallDisplay: ACCESSORY_APPAREL_RACKS.filter((r) => r.zone === 'wall_display'),
-      etalase: ACCESSORY_APPAREL_RACKS.filter((r) => r.zone === 'etalase'),
-      aquarium: ACCESSORY_APPAREL_RACKS.filter((r) => r.zone === 'aquarium'),
-      ruangB1: ACCESSORY_APPAREL_RACKS.filter((r) => r.aisle === 'B-01'),
-      ruangB2: ACCESSORY_APPAREL_RACKS.filter((r) => r.aisle === 'B-02'),
+      wallDisplay: activeRacks.filter((r) => r.zone === 'wall_display'),
+      etalase: activeRacks.filter((r) => r.zone === 'etalase'),
+      aquarium: activeRacks.filter((r) => r.zone === 'aquarium'),
+      ruangB1: activeRacks.filter((r) => r.aisle === 'B-01'),
+      ruangB2: activeRacks.filter((r) => r.aisle === 'B-02'),
     };
-  }, []);
+  }, [activeRacks]);
 
   if (!shouldRender) return null;
 

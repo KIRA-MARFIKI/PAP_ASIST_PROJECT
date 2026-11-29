@@ -133,9 +133,13 @@ export function App() {
   const [isLoginOpen, setIsLoginOpen] = useState(false);
   const [adminSession, setAdminSession] = useState<AdminSession | null>(null);
   const [isAdminOpen, setIsAdminOpen] = useState(false);
+  const [hasLoadedAdminPanel, setHasLoadedAdminPanel] = useState(false);
   const [isUploadOpen, setIsUploadOpen] = useState(false);
+  const [hasLoadedUploadModal, setHasLoadedUploadModal] = useState(false);
   const [isUploadHistoryOpen, setIsUploadHistoryOpen] = useState(false);
+  const [hasLoadedHistoryPanel, setHasLoadedHistoryPanel] = useState(false);
   const [isCredentialsOpen, setIsCredentialsOpen] = useState(false);
+  const [hasLoadedCredentialsModal, setHasLoadedCredentialsModal] = useState(false);
 
   const pageRef = useRef<HTMLDivElement>(null);
   const searchDockRef = useRef<HTMLDivElement>(null);
@@ -207,9 +211,7 @@ export function App() {
         if (sessionStorage.getItem(PIN_SESSION_KEY) === user.id) {
           void hydrateAdminProfile(user.id, user.email || '');
         }
-      } catch {
-        // Abaikan bila sessionStorage diblokir browser.
-      }
+      } catch {}
     });
 
     const { data: subscription } = client.auth.onAuthStateChange((event, session) => {
@@ -217,9 +219,7 @@ export function App() {
       if (event === 'SIGNED_OUT' || !session?.user) {
         try {
           sessionStorage.removeItem(PIN_SESSION_KEY);
-        } catch {
-          // Abaikan bila sessionStorage tidak tersedia.
-        }
+        } catch {}
         setAdminSession(null);
         setIsAdminOpen(false);
         setIsUploadOpen(false);
@@ -234,9 +234,7 @@ export function App() {
           if (sessionStorage.getItem(PIN_SESSION_KEY) === session.user.id) {
             void hydrateAdminProfile(session.user.id, session.user.email || '');
           }
-        } catch {
-          // Abaikan bila sessionStorage diblokir browser.
-        }
+        } catch {}
       }
     });
 
@@ -388,9 +386,7 @@ export function App() {
       const next = [cleaned, ...filtered].slice(0, MAX_HISTORY_ITEMS);
       try {
         localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(next));
-      } catch {
-        // Abaikan jika penyimpanan lokal penuh atau diblokir browser.
-      }
+      } catch {}
       return next;
     });
   }, []);
@@ -400,9 +396,7 @@ export function App() {
     setIsHistoryOpen(false);
     try {
       localStorage.removeItem(HISTORY_STORAGE_KEY);
-    } catch {
-      // Abaikan jika penyimpanan lokal tidak tersedia.
-    }
+    } catch {}
   }, []);
 
   const triggerDockTransition = useCallback(() => {
@@ -642,23 +636,20 @@ export function App() {
     if (session.userId) {
       try {
         sessionStorage.setItem(PIN_SESSION_KEY, session.userId);
-      } catch {
-        // Abaikan bila sessionStorage diblokir browser.
-      }
+      } catch {}
     }
     setAdminSession(session);
     setIsLoginOpen(false);
     setIsTableOpen(false);
     setIsNotifOpen(false);
+    setHasLoadedAdminPanel(true);
     setIsAdminOpen(true);
   };
 
   const handleLogout = async () => {
     try {
       sessionStorage.removeItem(PIN_SESSION_KEY);
-    } catch {
-      // Abaikan bila sessionStorage tidak tersedia.
-    }
+    } catch {}
     if (isSupabaseConfigured && supabase) {
       await supabase.auth.signOut();
     }
@@ -781,7 +772,7 @@ export function App() {
               className="flex min-h-[44px] cursor-pointer flex-col items-center justify-center rounded-[8px] px-1.5 py-0.5 transition-opacity hover:opacity-80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#CC0000]"
             >
               <img
-                src="/honda-7.webp"
+                src="/honda.webp"
                 alt="Honda"
                 width={120}
                 height={40}
@@ -827,6 +818,7 @@ export function App() {
               setIsNotifOpen(false);
               setIsTableOpen(false);
               if (adminSession) {
+                setHasLoadedAdminPanel(true);
                 setIsAdminOpen(true);
               } else {
                 setIsLoginOpen(true);
@@ -892,7 +884,7 @@ export function App() {
         {!hasSearched && (
           <div className="mb-6 flex flex-col items-center text-center">
             <img
-              src="/honda-7.webp"
+              src="/honda.webp"
               alt="Logo Honda"
               width={180}
               height={60}
@@ -1149,16 +1141,25 @@ export function App() {
       />
 
       <Suspense fallback={null}>
-        {isAdminOpen && (
+        {hasLoadedAdminPanel && (
           <AdminAsistPanel
             isOpen={isAdminOpen}
             session={adminSession}
             parts={parts}
             uploadHistoryCount={uploadHistory.length}
             onClose={() => setIsAdminOpen(false)}
-            onOpenUpload={() => setIsUploadOpen(true)}
-            onOpenHistory={() => setIsUploadHistoryOpen(true)}
-            onOpenCredentials={() => setIsCredentialsOpen(true)}
+            onOpenUpload={() => {
+              setHasLoadedUploadModal(true);
+              setIsUploadOpen(true);
+            }}
+            onOpenHistory={() => {
+              setHasLoadedHistoryPanel(true);
+              setIsUploadHistoryOpen(true);
+            }}
+            onOpenCredentials={() => {
+              setHasLoadedCredentialsModal(true);
+              setIsCredentialsOpen(true);
+            }}
             onRunEnrichBatch={async () => {
               const batchRes = await triggerEnrichPartsBatch(10);
               const refreshed = await fetchAllParts();
@@ -1174,16 +1175,19 @@ export function App() {
           />
         )}
 
-        {isUploadOpen && (
+        {hasLoadedUploadModal && (
           <UploadDataModal
             isOpen={isUploadOpen}
             onClose={() => setIsUploadOpen(false)}
             onProcessUpload={handleProcessUpload}
-            onOpenHistory={() => setIsUploadHistoryOpen(true)}
+            onOpenHistory={() => {
+              setHasLoadedHistoryPanel(true);
+              setIsUploadHistoryOpen(true);
+            }}
           />
         )}
 
-        {isUploadHistoryOpen && (
+        {hasLoadedHistoryPanel && (
           <UploadHistoryPanel
             isOpen={isUploadHistoryOpen}
             records={uploadHistory}
@@ -1192,7 +1196,7 @@ export function App() {
           />
         )}
 
-        {isCredentialsOpen && (
+        {hasLoadedCredentialsModal && (
           <AdminCredentialsModal
             isOpen={isCredentialsOpen}
             session={adminSession}

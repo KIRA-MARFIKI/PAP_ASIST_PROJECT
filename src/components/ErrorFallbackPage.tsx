@@ -32,7 +32,7 @@ export function ErrorFallbackPage({ mode, onGoHome }: ErrorFallbackPageProps) {
 
       <main className="relative z-20 flex w-full max-w-md flex-col items-center text-center">
         <img
-          src="/honda-7.webp"
+          src="/honda.webp"
           alt="Logo Honda"
           width={160}
           height={54}

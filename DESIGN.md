@@ -1,9 +1,9 @@
 # Desain Sistem PaP Asist
 
 ## Identitas Visual & Aset Merek
-- Susunan identitas merek utama pada beranda, header hasil pencarian, dan halaman error menampilkan logo sayap Honda `public/honda-7.webp` tepat di atas logo judul `public/PAP1_nobackground.webp`.
+- Susunan identitas merek utama pada beranda, header hasil pencarian, dan halaman error menampilkan logo sayap Honda `public/honda.webp` tepat di atas logo judul `public/PAP1_nobackground.webp`.
 - Favicon tab browser dan apple-touch-icon menggunakan `public/PAP_nonbackground.webp` (latar transparan agar tajam di tab browser terang maupun gelap).
-- Watermark proteksi merek di seluruh antarmuka, modal, panel, kartu hasil, dan hasil tangkapan/unduhan menggunakan `public/PAP10.webp`.
+- Watermark proteksi merek di seluruh antarmuka, modal, panel, kartu hasil, dan hasil tangkapan/unduhan menggunakan `public/Pap.webp`.
 
 ## Tema & Tipografi
 - Tema terang berlatar putih bersih (`#FFFFFF`), teks utama `#18181B`, abu netral (`#F4F4F5`, `#E4E4E7`, `#71717A`).
@@ -16,8 +16,8 @@
 - Kelompok tombol ikon di pojok kanan atas pada beranda dibungkus permukaan putih netral (`bg-white/95`, border `#E4E4E7`) sehingga kontras ikon tetap memenuhi WCAG AA (`>= 4.5:1`) di atas gradien sudut kanan atas.
 - Animasi looping GSAP (`> 5 detik`) pada lapisan gradien hanya menggunakan properti GPU (`x`, `y`, `scale`, `rotation`, `opacity`) untuk tujuan atmosfer merek halus (R-19), otomatis berhenti statis saat `prefers-reduced-motion: reduce`, serta menyediakan tombol jeda/jalankan yang dapat diakses di pojok kanan bawah (`44x44px`, ikon `Pause`/`Play`) untuk kepatuhan penuh WCAG & antislop R-39.
 
-## Watermark Proteksi Merek (`PAP10.webp`) & Atribusi Harga
-- Penggunaan watermark `public/PAP10.webp` pada hasil pencarian, hasil kategori, panel mengambang, modal, kartu hasil, preview kamera, Admin Asist, Upload Data Baru, Riwayat Upload, halaman error/404, serta pada setiap gambar hasil tangkapan kamera atau unduhan/ekspor adalah kebutuhan proteksi merek eksplisit dari pemilik proyek. Khusus beranda depan awal (`!hasSearched`), watermark latar global tidak dirender agar beranda tetap bersih.
+## Watermark Proteksi Merek (`Pap.webp`) & Atribusi Harga
+- Penggunaan watermark `public/Pap.webp` pada hasil pencarian, hasil kategori, panel mengambang, modal, kartu hasil, preview kamera, Admin Asist, Upload Data Baru, Riwayat Upload, halaman error/404, serta pada setiap gambar hasil tangkapan kamera atau unduhan/ekspor adalah kebutuhan proteksi merek eksplisit dari pemilik proyek. Khusus beranda depan awal (`!hasSearched`), watermark latar global tidak dirender agar beranda tetap bersih.
 - Opasitas watermark pada permukaan terang dikalibrasi rendah (`0.06` sampai `0.08` dengan `mix-blend-multiply`) sehingga seluruh teks utama tetap memenuhi rasio kontras WCAG AA (`>= 4.5:1`).
 - Setiap harga yang berasal dari referensi katalog Honda Cengkareng wajib menampilkan label atribusi eksplisit `"Harga dari katalog hondacengkareng.com"` agar tidak tertukar dengan harga resmi gudang Menara Agung Padang Panjang.
 - Seluruh fitur ekspor/unduhan di masa depan (CSV, PDF, maupun laporan gambar) wajib merujuk ke utilitas terpusat di `src/utils/watermark.ts`.

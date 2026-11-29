@@ -206,9 +206,7 @@ export function AdminCredentialsModal({
           try {
             const parsed = (await errContext.json()) as { error?: string };
             if (parsed?.error) message = parsed.error;
-          } catch {
-            // Gunakan pesan fallback
-          }
+          } catch {}
         }
         setErrors({ form: message });
         return;

@@ -266,7 +266,6 @@ async function scrapeCategoryFresh(category: CategoryId): Promise<{
     return { products: merged.slice(0, MAX_PRODUCTS_PER_CATEGORY), tierUsed };
   }
 
-  // category === 'oli' (Oli Mesin & Oli Gardan)
   const engineItems: CachedCategoryProduct[] = [];
   const gearItems: CachedCategoryProduct[] = [];
   const seen = new Set<string>();
