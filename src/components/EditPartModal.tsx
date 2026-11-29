@@ -6,19 +6,24 @@ import {
   PartCategory,
   PartItem,
   PriceSource,
+  RackCollisionItem,
+  RackCollisionResolution,
   SinglePartUpdatePayload,
 } from '../types/part';
 import {
   ACCESSORY_APPAREL_RACKS,
+  createRuangASequenceAllocator,
   RACK_BY_CODE,
   resolveAccessoryApparelRack,
   WarehouseRackDefinition,
 } from '../utils/rackRules';
-import { fetchWarehouseRacks } from '../services/partsRepository';
+import { fetchWarehouseRacks, normalizePartCodeKey } from '../services/partsRepository';
+import { RackCollisionModal } from './RackCollisionModal';
 import { SurfaceWatermark } from './WatermarkOverlay';
 
 interface EditPartModalProps {
   part: PartItem | null;
+  allParts?: PartItem[];
   racks?: readonly WarehouseRackDefinition[];
   onClose: () => void;
   onSave: (payload: SinglePartUpdatePayload) => Promise<void>;
@@ -34,7 +39,13 @@ interface EditErrors {
 
 const MANUAL_RACK_VALUE = '__MANUAL__';
 
-export function EditPartModal({ part, racks, onClose, onSave }: EditPartModalProps) {
+export function EditPartModal({
+  part,
+  allParts = [],
+  racks,
+  onClose,
+  onSave,
+}: EditPartModalProps) {
   const isOpen = Boolean(part);
   const lastPartRef = useRef<PartItem | null>(part);
   if (part) {
@@ -65,6 +76,12 @@ export function EditPartModal({ part, racks, onClose, onSave }: EditPartModalPro
   const [photoPreviewUrl, setPhotoPreviewUrl] = useState<string | null>(null);
   const [errors, setErrors] = useState<EditErrors>({});
   const [isSaving, setIsSaving] = useState(false);
+  const [autoSuggestedDummyRack, setAutoSuggestedDummyRack] = useState<string | null>(null);
+  const [pendingCollisionEdit, setPendingCollisionEdit] = useState<{
+    payload: SinglePartUpdatePayload;
+    collisions: RackCollisionItem[];
+    occupiedRackCodes: Set<string>;
+  } | null>(null);
 
   useEffect(() => {
     if (racks && racks.length > 0) {
@@ -116,6 +133,8 @@ export function EditPartModal({ part, racks, onClose, onSave }: EditPartModalPro
     setPhotoPreviewUrl(null);
     setErrors({});
     setIsSaving(false);
+    setAutoSuggestedDummyRack(null);
+    setPendingCollisionEdit(null);
   }, [part, activeRacks]);
 
   useEffect(() => {
@@ -161,12 +180,45 @@ export function EditPartModal({ part, racks, onClose, onSave }: EditPartModalPro
       setRackSelectValue(resolution.suggestedRackCode);
       setManualRackText('');
       setItemGroup(resolution.itemGroup);
+      setAutoSuggestedDummyRack(resolution.suggestedRackCode);
       setRackHintMessage(`${resolution.suggestedRackCode} (${resolution.matchedRule})`);
     } else {
+      const allocator = createRuangASequenceAllocator(allParts);
+      const nextRuangA = allocator.peekNext(kategori);
       setItemGroup('sparepart');
+      setRackSelectValue(MANUAL_RACK_VALUE);
+      setManualRackText(nextRuangA);
+      setAutoSuggestedDummyRack(nextRuangA);
       setRackHintMessage(
-        'Item ini termasuk sparepart standar. Pilih "Kode Rak Lainnya (Manual)" untuk mengisi rak sparepart.'
+        `Slot otomatis Ruang A (${kategori === 'fast' ? 'Fast Moving A-01' : 'Slow Moving A-02'}): ${nextRuangA}`
       );
+    }
+  };
+
+  const finalizePartSave = async (
+    payload: SinglePartUpdatePayload,
+    relocations: RackCollisionResolution[] = []
+  ) => {
+    setErrors({});
+    setIsSaving(true);
+
+    try {
+      await onSave({
+        ...payload,
+        relocations,
+      });
+      setPendingCollisionEdit(null);
+      onClose();
+    } catch (err) {
+      setPendingCollisionEdit(null);
+      setErrors({
+        form:
+          err instanceof Error
+            ? err.message
+            : 'Gagal menyimpan perubahan part. Periksa koneksi lalu coba lagi.',
+      });
+    } finally {
+      setIsSaving(false);
     }
   };
 
@@ -243,36 +295,76 @@ export function EditPartModal({ part, racks, onClose, onSave }: EditPartModalPro
           ? 'cengkareng'
           : 'warehouse';
 
-    setErrors({});
-    setIsSaving(true);
+    const isAutoDummy =
+      autoSuggestedDummyRack !== null &&
+      cleanRack.toUpperCase() === autoSuggestedDummyRack.toUpperCase();
 
-    try {
-      await onSave({
-        partCodeKey: activePart.id,
-        namaResmi: cleanName,
-        kodeRak: cleanRack,
-        itemGroup,
-        isDummyRack: false,
-        harga: parsedHarga,
-        priceSource: nextPriceSource,
-        kategori,
-        stok: parsedStok,
-        stokMinimum: parsedStokMin,
-        stockKnown,
-        aliases: parsedAliases,
-        photoFile,
+    const payload: SinglePartUpdatePayload = {
+      partCodeKey: activePart.id,
+      namaResmi: cleanName,
+      kodeRak: cleanRack,
+      itemGroup,
+      isDummyRack: isAutoDummy,
+      harga: parsedHarga,
+      priceSource: nextPriceSource,
+      kategori,
+      stok: parsedStok,
+      stokMinimum: parsedStokMin,
+      stockKnown,
+      aliases: parsedAliases,
+      photoFile,
+    };
+
+    if (cleanRack !== '-' && !isAutoDummy) {
+      const activeKeyById = normalizePartCodeKey(activePart.id);
+      const activeKeyByCode = normalizePartCodeKey(activePart.kodePart);
+      const cleanUpper = cleanRack.toUpperCase();
+
+      const dummyOwner = allParts.find((other) => {
+        const otherKeyById = normalizePartCodeKey(other.id);
+        const otherKeyByCode = normalizePartCodeKey(other.kodePart);
+        if (otherKeyById === activeKeyById || otherKeyByCode === activeKeyByCode) {
+          return false;
+        }
+        return (other.kodeRak || '').trim().toUpperCase() === cleanUpper && other.isDummyRack;
       });
-      onClose();
-    } catch (err) {
-      setErrors({
-        form:
-          err instanceof Error
-            ? err.message
-            : 'Gagal menyimpan perubahan part. Periksa koneksi lalu coba lagi.',
-      });
-    } finally {
-      setIsSaving(false);
+
+      if (dummyOwner) {
+        const allocator = createRuangASequenceAllocator(allParts);
+        allocator.reserve(cleanUpper);
+        const suggestedNewRackCode = allocator.allocateNext(dummyOwner.kategori);
+
+        const occupiedRackCodes = new Set<string>();
+        for (const p of allParts) {
+          const r = (p.kodeRak || '').trim().toUpperCase();
+          if (r && r !== '-') occupiedRackCodes.add(r);
+        }
+        occupiedRackCodes.add(cleanUpper);
+        occupiedRackCodes.add(suggestedNewRackCode.toUpperCase());
+
+        setPendingCollisionEdit({
+          payload,
+          occupiedRackCodes,
+          collisions: [
+            {
+              contestedRackCode: cleanRack,
+              incomingPartCodeKey: activeKeyById,
+              incomingPartCodeDisplay: activePart.kodePart,
+              incomingOfficialName: cleanName,
+              displacedPartCodeKey: normalizePartCodeKey(dummyOwner.id || dummyOwner.kodePart),
+              displacedPartCodeDisplay: dummyOwner.kodePart,
+              displacedOfficialName: dummyOwner.namaResmi,
+              displacedCategory: dummyOwner.kategori,
+              displacedItemGroup: dummyOwner.itemGroup,
+              suggestedNewRackCode,
+            },
+          ],
+        });
+        return;
+      }
     }
+
+    await finalizePartSave(payload, []);
   };
 
   if (!shouldRender || !activePart) return null;
@@ -658,6 +750,21 @@ export function EditPartModal({ part, racks, onClose, onSave }: EditPartModalPro
           </form>
         </div>
       </div>
+
+      <RackCollisionModal
+        isOpen={pendingCollisionEdit !== null}
+        collisions={pendingCollisionEdit?.collisions ?? []}
+        occupiedRackCodes={pendingCollisionEdit?.occupiedRackCodes}
+        isSubmitting={isSaving}
+        onConfirmRelocations={async (resolutions) => {
+          if (!pendingCollisionEdit) return;
+          await finalizePartSave(pendingCollisionEdit.payload, resolutions);
+        }}
+        onCancel={() => {
+          if (isSaving) return;
+          setPendingCollisionEdit(null);
+        }}
+      />
     </div>
   );
 }

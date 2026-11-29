@@ -5,10 +5,14 @@ import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { PartItem } from '../types/part';
 import {
   ACCESSORY_APPAREL_RACKS,
+  createRuangASequenceAllocator,
+  formatRuangARackCode,
+  isRuangARackCode,
   RackZone,
   resolveAccessoryApparelRack,
   WarehouseRackDefinition,
 } from '../utils/rackRules';
+import { classifyHondaPartCategory } from '../utils/warehouseUploadParser';
 import { fetchWarehouseRacks } from '../services/partsRepository';
 import { SurfaceWatermark } from './WatermarkOverlay';
 
@@ -19,10 +23,11 @@ interface RackMapModalProps {
   onClose: () => void;
 }
 
-type ZoneTabId = 'all' | RackZone;
+type ZoneTabId = 'all' | 'ruang_a' | RackZone;
 
 const ZONE_TABS: readonly { id: ZoneTabId; label: string }[] = [
   { id: 'all', label: 'Semua Zona' },
+  { id: 'ruang_a', label: 'Ruang A (Fast & Slow)' },
   { id: 'wall_display', label: 'Wall Display' },
   { id: 'etalase', label: 'Etalase Pajangan' },
   { id: 'aquarium', label: 'Aquarium Part' },
@@ -101,15 +106,64 @@ export function RackMapModal({ isOpen, parts, racks, onClose }: RackMapModalProp
     return map;
   }, [parts]);
 
+  const ruangAStats = useMemo(() => {
+    let fastCount = 0;
+    let slowCount = 0;
+    let maxFastSeq = 0;
+    let maxSlowSeq = 0;
+
+    for (const part of parts) {
+      const code = (part.kodeRak || '').trim();
+      const parsed = isRuangARackCode(code);
+      if (!parsed.valid || !parsed.sequence) continue;
+      if (parsed.category === 'fast') {
+        fastCount += 1;
+        if (parsed.sequence > maxFastSeq) maxFastSeq = parsed.sequence;
+      } else if (parsed.category === 'slow') {
+        slowCount += 1;
+        if (parsed.sequence > maxSlowSeq) maxSlowSeq = parsed.sequence;
+      }
+    }
+
+    const allocator = createRuangASequenceAllocator(parts);
+    const nextFastSlot = allocator.peekNext('fast');
+    const nextSlowSlot = allocator.peekNext('slow');
+
+    return {
+      fastCount,
+      slowCount,
+      maxFastCode: maxFastSeq > 0 ? formatRuangARackCode('fast', maxFastSeq) : 'A-01-001',
+      maxSlowCode: maxSlowSeq > 0 ? formatRuangARackCode('slow', maxSlowSeq) : 'A-02-001',
+      nextFastSlot,
+      nextSlowSlot,
+    };
+  }, [parts]);
+
   const testResult = useMemo(() => {
     const trimmed = testInput.trim();
     if (!trimmed) return null;
-    return resolveAccessoryApparelRack({
+    const resolution = resolveAccessoryApparelRack({
       partCode: trimmed,
       officialName: trimmed,
       userQuery: trimmed,
     });
-  }, [testInput]);
+    if (resolution.suggestedRackCode) {
+      return {
+        ...resolution,
+        ruangAPreviewCode: null as string | null,
+        ruangACategory: null as 'fast' | 'slow' | null,
+      };
+    }
+
+    const category = classifyHondaPartCategory(trimmed.toUpperCase(), trimmed.toUpperCase());
+    const nextSlot = category === 'fast' ? ruangAStats.nextFastSlot : ruangAStats.nextSlowSlot;
+
+    return {
+      ...resolution,
+      ruangAPreviewCode: nextSlot,
+      ruangACategory: category,
+    };
+  }, [testInput, ruangAStats.nextFastSlot, ruangAStats.nextSlowSlot]);
 
   useEffect(() => {
     if (racks && racks.length > 0) {
@@ -142,7 +196,7 @@ export function RackMapModal({ isOpen, parts, racks, onClose }: RackMapModalProp
 
   if (!shouldRender) return null;
 
-  const showZone = (zone: RackZone) => activeZone === 'all' || activeZone === zone;
+  const showZone = (zone: ZoneTabId) => activeZone === 'all' || activeZone === zone;
 
   return (
     <div
@@ -165,10 +219,10 @@ export function RackMapModal({ isOpen, parts, racks, onClose }: RackMapModalProp
           <div className="flex items-start justify-between gap-3 border-b border-[#E4E4E7] px-4 py-3.5 sm:px-6">
             <div className="min-w-0">
               <h2 id="rack-map-modal-title" className="text-base sm:text-lg font-bold text-[#18181B]">
-                Peta Rak Aksesoris &amp; Apparel
+                Peta Rak Gudang &amp; Aksesoris
               </h2>
               <p className="mt-0.5 text-xs text-[#52525B]">
-                22 kode rak standar lintas 4 zona gudang Honda Motor Padang Panjang
+                Ruang A (Sparepart Fast &amp; Slow Moving) serta 22 kode rak Aksesoris &amp; Apparel
               </p>
             </div>
 
@@ -185,11 +239,13 @@ export function RackMapModal({ isOpen, parts, racks, onClose }: RackMapModalProp
 
           <div className="flex-1 space-y-4 overflow-y-auto px-4 py-4 sm:px-6">
             <div className="rounded-[8px] border border-[#E4E4E7] bg-[#FAFAFA] px-3.5 py-2.5 text-xs leading-relaxed text-[#3F3F46]">
-              Pemetaan kode rak khusus Aksesoris &amp; Apparel. Ruang B dibagi{' '}
+              Ruang A menggunakan penomoran berurutan tak terbatas:{' '}
+              <span className="tabular-nums font-semibold text-[#18181B]">A-01-001</span> dst. untuk Sparepart Fast Moving dan{' '}
+              <span className="tabular-nums font-semibold text-[#18181B]">A-02-001</span> dst. untuk Sparepart Slow Moving. Ruang B dibagi{' '}
               <span className="tabular-nums font-semibold text-[#18181B]">B-01-001</span> sampai{' '}
               <span className="tabular-nums font-semibold text-[#18181B]">B-01-008</span> dan{' '}
               <span className="tabular-nums font-semibold text-[#18181B]">B-02-001</span> sampai{' '}
-              <span className="tabular-nums font-semibold text-[#18181B]">B-02-008</span>.
+              <span className="tabular-nums font-semibold text-[#18181B]">B-02-008</span> khusus Aksesoris Motor.
             </div>
 
             <div className="rounded-[8px] border border-[#E4E4E7] bg-white/95 p-3.5">
@@ -244,10 +300,24 @@ export function RackMapModal({ isOpen, parts, racks, onClose }: RackMapModalProp
                       </span>
                     </>
                   ) : (
-                    <p className="text-[#52525B]">
-                      Tidak cocok dengan 6 aturan Aksesoris &amp; Apparel (diklasifikasikan sebagai{' '}
-                      <span className="font-semibold text-[#18181B]">sparepart</span> standar).
-                    </p>
+                    <>
+                      <div className="space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="tabular-nums font-bold text-[#CC0000]">
+                            {testResult.ruangAPreviewCode}
+                          </span>
+                          <span className="rounded-[5px] border border-[#D4D4D8] bg-white px-1.5 py-0.5 text-[11px] font-semibold text-[#18181B]">
+                            Ruang A ({testResult.ruangACategory === 'fast' ? 'Baris A-01 Fast Moving' : 'Baris A-02 Slow Moving'})
+                          </span>
+                        </div>
+                        <p className="text-[#52525B]">
+                          Sparepart standar: dialokasikan otomatis ke slot kosong berikutnya ({testResult.ruangACategory === 'fast' ? 'awalan A-01-' : 'awalan A-02-'})
+                        </p>
+                      </div>
+                      <span className="rounded-[5px] border border-[#E4E4E7] bg-white px-2 py-0.5 text-[11px] font-semibold uppercase text-[#3F3F46]">
+                        sparepart
+                      </span>
+                    </>
                   )}
                 </div>
               )}
@@ -278,6 +348,87 @@ export function RackMapModal({ isOpen, parts, racks, onClose }: RackMapModalProp
             </div>
 
             <div className="space-y-4">
+              {showZone('ruang_a') && (
+                <section className="rounded-[8px] border border-[#E4E4E7] bg-white/95 p-4">
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <h3 className="text-sm font-bold text-[#18181B]">
+                      Ruang A (Sparepart Fast Moving &amp; Slow Moving)
+                    </h3>
+                    <span className="text-xs text-[#52525B]">
+                      Kapasitas dinamis tak terbatas (A-01-001 dst. &amp; A-02-001 dst.)
+                    </span>
+                  </div>
+
+                  <div className="mt-3 grid grid-cols-1 gap-3.5 md:grid-cols-2">
+                    <div className="rounded-[8px] border border-[#E4E4E7] bg-[#FAFAFA] p-3.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="tabular-nums text-sm font-bold text-[#18181B]">
+                          Baris A-01 (Fast Moving)
+                        </span>
+                        <span className="tabular-nums rounded-[6px] border border-[#CC0000]/30 bg-[#FEF2F2] px-2 py-0.5 text-xs font-bold text-[#CC0000]">
+                          {ruangAStats.fastCount} part
+                        </span>
+                      </div>
+                      <p className="mt-1 text-xs leading-relaxed text-[#52525B]">
+                        Seluruh sparepart kategori Fast Moving dengan format berurutan mulai dari{' '}
+                        <span className="tabular-nums font-semibold text-[#18181B]">A-01-001</span>.
+                      </p>
+                      <div className="mt-3 grid grid-cols-2 gap-2 text-xs">
+                        <div className="rounded-[6px] border border-[#E4E4E7] bg-white px-2.5 py-2">
+                          <span className="block text-[11px] text-[#52525B]">Rentang Terisi</span>
+                          <span className="tabular-nums mt-0.5 block font-bold text-[#18181B]">
+                            {ruangAStats.fastCount > 0
+                              ? `A-01-001 s.d. ${ruangAStats.maxFastCode}`
+                              : 'Belum ada'}
+                          </span>
+                        </div>
+                        <div className="rounded-[6px] border border-[#E4E4E7] bg-white px-2.5 py-2">
+                          <span className="block text-[11px] text-[#52525B]">
+                            Slot Kosong Berikutnya
+                          </span>
+                          <span className="tabular-nums mt-0.5 block font-bold text-[#166534]">
+                            {ruangAStats.nextFastSlot}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="rounded-[8px] border border-[#E4E4E7] bg-[#FAFAFA] p-3.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="tabular-nums text-sm font-bold text-[#18181B]">
+                          Baris A-02 (Slow Moving)
+                        </span>
+                        <span className="tabular-nums rounded-[6px] border border-[#E4E4E7] bg-white px-2 py-0.5 text-xs font-bold text-[#18181B]">
+                          {ruangAStats.slowCount} part
+                        </span>
+                      </div>
+                      <p className="mt-1 text-xs leading-relaxed text-[#52525B]">
+                        Seluruh sparepart kategori Slow Moving dengan format berurutan mulai dari{' '}
+                        <span className="tabular-nums font-semibold text-[#18181B]">A-02-001</span>.
+                      </p>
+                      <div className="mt-3 grid grid-cols-2 gap-2 text-xs">
+                        <div className="rounded-[6px] border border-[#E4E4E7] bg-white px-2.5 py-2">
+                          <span className="block text-[11px] text-[#52525B]">Rentang Terisi</span>
+                          <span className="tabular-nums mt-0.5 block font-bold text-[#18181B]">
+                            {ruangAStats.slowCount > 0
+                              ? `A-02-001 s.d. ${ruangAStats.maxSlowCode}`
+                              : 'Belum ada'}
+                          </span>
+                        </div>
+                        <div className="rounded-[6px] border border-[#E4E4E7] bg-white px-2.5 py-2">
+                          <span className="block text-[11px] text-[#52525B]">
+                            Slot Kosong Berikutnya
+                          </span>
+                          <span className="tabular-nums mt-0.5 block font-bold text-[#166534]">
+                            {ruangAStats.nextSlowSlot}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </section>
+              )}
+
               {showZone('wall_display') && (
                 <section className="rounded-[8px] border border-[#E4E4E7] bg-white/95 p-4">
                   <h3 className="text-sm font-bold text-[#18181B]">Wall Display</h3>

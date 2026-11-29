@@ -12,6 +12,8 @@ import {
   PartCategory,
   PartItem,
   PriceSource,
+  RackCollisionItem,
+  RackCollisionResolution,
   SearchResultItem,
   SinglePartUpdatePayload,
   StockStatus,
@@ -24,8 +26,10 @@ import {
 } from '../types/part';
 import {
   ACCESSORY_APPAREL_RACKS,
+  createRuangASequenceAllocator,
   RACK_BY_CODE,
   RackZone,
+  resolveAccessoryApparelRack,
   WarehouseRackDefinition,
 } from '../utils/rackRules';
 
@@ -227,9 +231,212 @@ export function getLowStockParts(sourceParts: PartItem[]): {
   };
 }
 
+export function prepareUploadRowsWithRuangAAndCollisions(
+  validRows: ParsedWarehouseRow[],
+  existingParts: PartItem[]
+): {
+  preparedRows: ParsedWarehouseRow[];
+  collisions: RackCollisionItem[];
+  newDummyRacksCreated: number;
+  occupiedRackCodes: Set<string>;
+} {
+  const existingByKey = new Map<string, PartItem>();
+  const dummyOwnerByRackUpper = new Map<string, PartItem>();
+
+  for (const part of existingParts) {
+    const keyByCode = normalizePartCodeKey(part.kodePart);
+    const keyById = normalizePartCodeKey(part.id);
+    existingByKey.set(keyByCode, part);
+    existingByKey.set(keyById, part);
+
+    const cleanRack = (part.kodeRak || '').trim().toUpperCase();
+    if (cleanRack && cleanRack !== '-' && part.isDummyRack) {
+      if (!dummyOwnerByRackUpper.has(cleanRack)) {
+        dummyOwnerByRackUpper.set(cleanRack, part);
+      }
+    }
+  }
+
+  const incomingByKey = new Map<string, ParsedWarehouseRow>();
+  for (const row of validRows) {
+    incomingByKey.set(row.normalizedKey, row);
+  }
+
+  const allocator = createRuangASequenceAllocator(existingParts);
+  const occupiedRackCodes = new Set<string>();
+
+  for (const part of existingParts) {
+    const clean = (part.kodeRak || '').trim().toUpperCase();
+    if (clean && clean !== '-') {
+      occupiedRackCodes.add(clean);
+    }
+  }
+
+  for (const row of validRows) {
+    if (row.hasExplicitRack && row.kodeRak && row.kodeRak.trim() !== '-') {
+      const clean = row.kodeRak.trim().toUpperCase();
+      allocator.reserve(clean);
+      occupiedRackCodes.add(clean);
+    }
+  }
+
+  let newDummyRacksCreated = 0;
+  const collisions: RackCollisionItem[] = [];
+  const displacedKeysHandled = new Set<string>();
+
+  const preparedRows: ParsedWarehouseRow[] = validRows.map((row) => {
+    const prev = existingByKey.get(row.normalizedKey);
+    const preservePrevCategory =
+      !row.hasExplicitCategory && !row.aiClassified && Boolean(prev?.aiEnriched);
+    const effectiveCategory: PartCategory = preservePrevCategory
+      ? prev!.kategori
+      : row.kategori;
+
+    const effectiveItemGroup: ItemGroup =
+      row.itemGroup !== 'sparepart'
+        ? row.itemGroup
+        : prev && prev.itemGroup !== 'sparepart'
+          ? prev.itemGroup
+          : 'sparepart';
+
+    if (row.hasExplicitRack && row.kodeRak && row.kodeRak.trim() !== '-') {
+      const explicitRack = row.kodeRak.trim();
+      const explicitUpper = explicitRack.toUpperCase();
+
+      const dummyOwner = dummyOwnerByRackUpper.get(explicitUpper);
+      if (dummyOwner) {
+        const ownerKey = normalizePartCodeKey(dummyOwner.kodePart || dummyOwner.id);
+        const incomingForOwner = incomingByKey.get(ownerKey);
+        const ownerAlreadyMovingToExplicitRack =
+          Boolean(incomingForOwner?.hasExplicitRack) &&
+          incomingForOwner!.kodeRak.trim().toUpperCase() !== explicitUpper;
+
+        if (
+          ownerKey !== row.normalizedKey &&
+          !ownerAlreadyMovingToExplicitRack &&
+          !displacedKeysHandled.has(ownerKey)
+        ) {
+          displacedKeysHandled.add(ownerKey);
+          const suggestedNewRackCode = allocator.allocateNext(dummyOwner.kategori);
+          occupiedRackCodes.add(suggestedNewRackCode.toUpperCase());
+
+          collisions.push({
+            contestedRackCode: explicitRack,
+            incomingPartCodeKey: row.normalizedKey,
+            incomingPartCodeDisplay: row.kodePart,
+            incomingOfficialName: row.namaResmi,
+            displacedPartCodeKey: ownerKey,
+            displacedPartCodeDisplay: dummyOwner.kodePart,
+            displacedOfficialName: dummyOwner.namaResmi,
+            displacedCategory: dummyOwner.kategori,
+            displacedItemGroup: dummyOwner.itemGroup,
+            suggestedNewRackCode,
+          });
+        }
+      }
+
+      return {
+        ...row,
+        kategori: effectiveCategory,
+        itemGroup: effectiveItemGroup,
+        kodeRak: explicitRack,
+        isDummyRack: false,
+        hasExplicitRack: true,
+      };
+    }
+
+    // Tidak ada kode rak eksplisit pada baris spreadsheet
+    if (prev && prev.kodeRak && prev.kodeRak.trim() !== '' && prev.kodeRak.trim() !== '-') {
+      return {
+        ...row,
+        kategori: effectiveCategory,
+        itemGroup: effectiveItemGroup,
+        kodeRak: prev.kodeRak,
+        isDummyRack: prev.isDummyRack,
+        hasExplicitRack: false,
+      };
+    }
+
+    if (effectiveItemGroup === 'sparepart') {
+      const allocatedRuangA = allocator.allocateNext(effectiveCategory);
+      occupiedRackCodes.add(allocatedRuangA.toUpperCase());
+      newDummyRacksCreated += 1;
+
+      return {
+        ...row,
+        kategori: effectiveCategory,
+        itemGroup: 'sparepart',
+        kodeRak: allocatedRuangA,
+        isDummyRack: true,
+        hasExplicitRack: false,
+      };
+    }
+
+    const accessorySuggestion = resolveAccessoryApparelRack({
+      partCode: row.kodePart,
+      officialName: row.namaResmi,
+    });
+    const resolvedAccessoryRack =
+      row.kodeRak && row.kodeRak !== '-'
+        ? row.kodeRak
+        : accessorySuggestion.suggestedRackCode || '-';
+
+    return {
+      ...row,
+      kategori: effectiveCategory,
+      itemGroup: effectiveItemGroup,
+      kodeRak: resolvedAccessoryRack,
+      isDummyRack: resolvedAccessoryRack !== '-',
+      hasExplicitRack: false,
+    };
+  });
+
+  return {
+    preparedRows,
+    collisions,
+    newDummyRacksCreated,
+    occupiedRackCodes,
+  };
+}
+
+export async function relocateDisplacedDummyParts(
+  resolutions: RackCollisionResolution[]
+): Promise<{ ok: boolean; error?: string }> {
+  if (!resolutions || resolutions.length === 0) {
+    return { ok: true };
+  }
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, error: SUPABASE_CONFIG_ERROR_MESSAGE };
+  }
+
+  for (const item of resolutions) {
+    const cleanKey = normalizePartCodeKey(item.displacedPartCodeKey);
+    const cleanRack = item.newRackCode.trim().toUpperCase();
+    if (!cleanKey || !cleanRack || cleanRack === '-') continue;
+
+    const { error } = await supabase
+      .from('warehouse_parts')
+      .update({
+        rack_code: cleanRack,
+        is_dummy_rack: item.isDummyRack,
+      })
+      .eq('part_code', cleanKey);
+
+    if (error) {
+      return {
+        ok: false,
+        error: `Gagal memindahkan rak part dummy ${cleanKey} ke ${cleanRack} (${error.message}).`,
+      };
+    }
+  }
+
+  return { ok: true };
+}
+
 export async function upsertWarehouseParts(
   validRows: ParsedWarehouseRow[],
-  currentParts: PartItem[] = []
+  currentParts: PartItem[] = [],
+  relocations: RackCollisionResolution[] = []
 ): Promise<{ parts: PartItem[]; storageError?: string; upsertFailed?: boolean }> {
   if (!isSupabaseConfigured || !supabase) {
     return {
@@ -237,6 +444,22 @@ export async function upsertWarehouseParts(
       upsertFailed: true,
       storageError: SUPABASE_CONFIG_ERROR_MESSAGE,
     };
+  }
+
+  if (relocations.length > 0) {
+    const relocResult = await relocateDisplacedDummyParts(relocations);
+    if (!relocResult.ok) {
+      return {
+        parts: currentParts,
+        upsertFailed: true,
+        storageError: relocResult.error,
+      };
+    }
+  }
+
+  const relocationByKey = new Map<string, RackCollisionResolution>();
+  for (const rel of relocations) {
+    relocationByKey.set(normalizePartCodeKey(rel.displacedPartCodeKey), rel);
   }
 
   const dedupedMap = new Map<string, ParsedWarehouseRow>();
@@ -273,8 +496,8 @@ export async function upsertWarehouseParts(
     const prev = existingByKey.get(row.normalizedKey);
     const keepPrevPrice = row.harga === null && prev && prev.harga !== null;
     const keepPrevStock = !row.stockKnown && prev && prev.stockKnown;
-    const incomingIsPlaceholder = row.namaResmi.startsWith('Kode Pengganti:');
-    const prevIsPlaceholder = prev?.namaResmi.startsWith('Kode Pengganti:') ?? true;
+    const incomingIsPlaceholder = /^kode\s+pengganti:/i.test(row.namaResmi.trim());
+    const prevIsPlaceholder = prev ? /^kode\s+pengganti:/i.test(prev.namaResmi.trim()) : true;
     const chosenName =
       incomingIsPlaceholder && prev && !prevIsPlaceholder ? prev.namaResmi : row.namaResmi;
     const mergedAliases = Array.from(new Set([...(prev?.aliases ?? []), ...row.aliases]));
@@ -286,22 +509,27 @@ export async function upsertWarehouseParts(
         ? prev.stokMinimum
         : null;
 
+    const relocated = relocationByKey.get(row.normalizedKey);
     const prevHasConfirmedRack = Boolean(prev && prev.kodeRak !== '-' && !prev.isDummyRack);
     const incomingHasConfirmedRack = row.kodeRak !== '-' && !row.isDummyRack;
-    const finalRackCode = incomingHasConfirmedRack
-      ? row.kodeRak
-      : prevHasConfirmedRack
-        ? prev!.kodeRak
-        : row.kodeRak !== '-'
-          ? row.kodeRak
-          : prev?.kodeRak || '-';
-    const finalIsDummyRack = incomingHasConfirmedRack
-      ? false
-      : prevHasConfirmedRack
+    const finalRackCode = relocated
+      ? relocated.newRackCode
+      : incomingHasConfirmedRack
+        ? row.kodeRak
+        : prevHasConfirmedRack
+          ? prev!.kodeRak
+          : row.kodeRak !== '-'
+            ? row.kodeRak
+            : prev?.kodeRak || '-';
+    const finalIsDummyRack = relocated
+      ? relocated.isDummyRack
+      : incomingHasConfirmedRack
         ? false
-        : row.kodeRak !== '-'
-          ? row.isDummyRack
-          : Boolean(prev?.isDummyRack);
+        : prevHasConfirmedRack
+          ? false
+          : row.kodeRak !== '-'
+            ? row.isDummyRack
+            : Boolean(prev?.isDummyRack);
     const finalItemGroup: ItemGroup =
       row.itemGroup !== 'sparepart' ? row.itemGroup : (prev?.itemGroup ?? 'sparepart');
     const preservePrevCategory =
@@ -605,6 +833,15 @@ export async function updateSinglePart(
 ): Promise<PartItem[]> {
   if (!isSupabaseConfigured || !supabase) {
     throw new Error(SUPABASE_CONFIG_ERROR_MESSAGE);
+  }
+
+  if (payload.relocations && payload.relocations.length > 0) {
+    const relocOutline = await relocateDisplacedDummyParts(payload.relocations);
+    if (!relocOutline.ok) {
+      throw new Error(
+        relocOutline.error || 'Gagal memindahkan rak part dummy sebelum menyimpan part.'
+      );
+    }
   }
 
   const normalizedKey = normalizePartCodeKey(payload.partCodeKey);

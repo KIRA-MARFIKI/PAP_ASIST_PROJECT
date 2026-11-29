@@ -5,13 +5,21 @@ import {
   analyzeUploadBatchWithAi,
   MAX_UPLOAD_AI_BATCH,
   normalizePartCodeKey,
+  prepareUploadRowsWithRuangAAndCollisions,
 } from '../services/partsRepository';
-import { ParsedWarehouseRow, PartItem, WarehouseParseResult } from '../types/part';
+import {
+  ParsedWarehouseRow,
+  PartItem,
+  RackCollisionItem,
+  RackCollisionResolution,
+  WarehouseParseResult,
+} from '../types/part';
 import { resolveAccessoryApparelRack } from '../utils/rackRules';
 import {
   downloadWarehouseTemplateCsv,
   parseWarehouseFile,
 } from '../utils/warehouseUploadParser';
+import { RackCollisionModal } from './RackCollisionModal';
 import { SurfaceWatermark } from './WatermarkOverlay';
 
 interface UploadDataModalProps {
@@ -20,7 +28,8 @@ interface UploadDataModalProps {
   onClose: () => void;
   onProcessUpload: (
     fileName: string,
-    parsed: WarehouseParseResult
+    parsed: WarehouseParseResult,
+    relocations?: RackCollisionResolution[]
   ) => Promise<{ saved: boolean; storageError?: string }>;
   onOpenHistory: () => void;
 }
@@ -62,6 +71,16 @@ export function UploadDataModal({
   const [savedSummary, setSavedSummary] = useState<{
     fileName: string;
     parsed: WarehouseParseResult;
+    classification: UploadClassificationSummary;
+    newDummyRacksCreated: number;
+    collisionsResolvedCount: number;
+  } | null>(null);
+  const [pendingCollisionState, setPendingCollisionState] = useState<{
+    fileName: string;
+    finalParsed: WarehouseParseResult;
+    collisions: RackCollisionItem[];
+    occupiedRackCodes: Set<string>;
+    newDummyRacksCreated: number;
     classification: UploadClassificationSummary;
   } | null>(null);
   const [showFailedDetail, setShowFailedDetail] = useState(false);
@@ -129,6 +148,7 @@ export function UploadDataModal({
     setAiProgress(null);
     setUploadStage('idle');
     setSavedSummary(null);
+    setPendingCollisionState(null);
     setShowFailedDetail(false);
     setIsDragging(false);
     setIsParsing(false);
@@ -186,6 +206,7 @@ export function UploadDataModal({
     setAiProgress(null);
     setUploadStage('idle');
     setSavedSummary(null);
+    setPendingCollisionState(null);
     setShowFailedDetail(false);
     setSelectedFile(file);
     setPreviewParsed(null);
@@ -235,6 +256,52 @@ export function UploadDataModal({
     skipAiRequestedRef.current = true;
   };
 
+  const executeStageTwoDatabaseSave = async (params: {
+    fileName: string;
+    finalParsed: WarehouseParseResult;
+    newDummyRacksCreated: number;
+    classification: UploadClassificationSummary;
+    relocations: RackCollisionResolution[];
+  }) => {
+    setIsSaving(true);
+    setUploadStage('saving_db');
+    setFileError('');
+    setStorageWarning('');
+
+    try {
+      const outcome = await onProcessUpload(
+        params.fileName,
+        params.finalParsed,
+        params.relocations
+      );
+      if (!outcome.saved) {
+        setFileError(
+          outcome.storageError ||
+            'Gagal menyimpan data ke database gudang. Periksa koneksi lalu coba lagi.'
+        );
+        return;
+      }
+      if (outcome.storageError) {
+        setStorageWarning(outcome.storageError);
+      }
+
+      setPendingCollisionState(null);
+      setSavedSummary({
+        fileName: params.fileName,
+        parsed: params.finalParsed,
+        classification: params.classification,
+        newDummyRacksCreated: params.newDummyRacksCreated,
+        collisionsResolvedCount: params.relocations.length,
+      });
+    } catch {
+      setFileError('Gagal menyimpan data ke database gudang. Periksa koneksi lalu coba lagi.');
+    } finally {
+      setIsSaving(false);
+      setUploadStage('idle');
+      setAiProgress(null);
+    }
+  };
+
   const handleConfirmSave = async () => {
     if (!selectedFile || !previewParsed || previewParsed.validRows.length === 0 || isBusy) return;
     setIsSaving(true);
@@ -242,6 +309,8 @@ export function UploadDataModal({
     setFileError('');
     setStorageWarning('');
     setAiNoticeBanner('');
+
+    let pausedForCollisionModal = false;
 
     try {
       const workingRows: ParsedWarehouseRow[] = previewParsed.validRows.map((row) => ({
@@ -259,7 +328,8 @@ export function UploadDataModal({
       for (const row of workingRows) {
         const prev = existingByKey.get(row.normalizedKey);
         const needsSubstitutionName =
-          row.namaResmi.startsWith('Kode Pengganti:') || /^\d{10,12}$/.test(row.namaResmi.trim());
+          /^kode\s+pengganti:/i.test(row.namaResmi.trim()) ||
+          /^\d{10,12}$/.test(row.namaResmi.trim());
 
         if (row.hasExplicitCategory) {
           continue;
@@ -351,12 +421,12 @@ export function UploadDataModal({
 
             if (
               aiItem.officialName &&
-              !aiItem.officialName.startsWith('KODE PENGGANTI') &&
-              (targetRow.namaResmi.startsWith('Kode Pengganti:') ||
+              !/^kode\s+pengganti/i.test(aiItem.officialName.trim()) &&
+              (/^kode\s+pengganti:/i.test(targetRow.namaResmi.trim()) ||
                 /^\d{10,12}$/.test(targetRow.namaResmi.trim()))
             ) {
               targetRow.namaResmi = aiItem.officialName.trim().toUpperCase();
-              if (targetRow.kodeRak === '-') {
+              if (!targetRow.hasExplicitRack && targetRow.kodeRak === '-') {
                 const rackSuggestion = resolveAccessoryApparelRack({
                   partCode: targetRow.kodePart,
                   officialName: targetRow.namaResmi,
@@ -385,46 +455,61 @@ export function UploadDataModal({
         }
       }
 
-      setUploadStage('saving_db');
+      const {
+        preparedRows,
+        collisions,
+        newDummyRacksCreated,
+        occupiedRackCodes,
+      } = prepareUploadRowsWithRuangAAndCollisions(workingRows, existingParts);
+
+      const fastCount = preparedRows.filter((r) => r.kategori === 'fast').length;
+      const slowCount = preparedRows.filter((r) => r.kategori === 'slow').length;
+      const totalAiCount = preVerifiedByAiCount + newlyClassifiedByAiCount;
+      const localOrExcelCount = Math.max(0, preparedRows.length - totalAiCount);
+
+      const classification: UploadClassificationSummary = {
+        fastCount,
+        slowCount,
+        aiClassifiedCount: totalAiCount,
+        localOrExcelCount,
+      };
 
       const finalParsed: WarehouseParseResult = {
         ...previewParsed,
-        validRows: workingRows,
+        validRows: preparedRows,
       };
 
-      const outcome = await onProcessUpload(selectedFile.name, finalParsed);
-      if (!outcome.saved) {
-        setFileError(
-          outcome.storageError ||
-            'Gagal menyimpan data ke database gudang. Periksa koneksi lalu coba lagi.'
-        );
+      if (collisions.length > 0) {
+        pausedForCollisionModal = true;
+        setPendingCollisionState({
+          fileName: selectedFile.name,
+          finalParsed,
+          collisions,
+          occupiedRackCodes,
+          newDummyRacksCreated,
+          classification,
+        });
+        setIsSaving(false);
+        setUploadStage('idle');
+        setAiProgress(null);
         return;
       }
-      if (outcome.storageError) {
-        setStorageWarning(outcome.storageError);
-      }
 
-      const fastCount = workingRows.filter((r) => r.kategori === 'fast').length;
-      const slowCount = workingRows.filter((r) => r.kategori === 'slow').length;
-      const totalAiCount = preVerifiedByAiCount + newlyClassifiedByAiCount;
-      const localOrExcelCount = Math.max(0, workingRows.length - totalAiCount);
-
-      setSavedSummary({
+      await executeStageTwoDatabaseSave({
         fileName: selectedFile.name,
-        parsed: finalParsed,
-        classification: {
-          fastCount,
-          slowCount,
-          aiClassifiedCount: totalAiCount,
-          localOrExcelCount,
-        },
+        finalParsed,
+        newDummyRacksCreated,
+        classification,
+        relocations: [],
       });
     } catch {
       setFileError('Gagal menyimpan data ke database gudang. Periksa koneksi lalu coba lagi.');
     } finally {
-      setIsSaving(false);
-      setUploadStage('idle');
-      setAiProgress(null);
+      if (!pausedForCollisionModal) {
+        setIsSaving(false);
+        setUploadStage('idle');
+        setAiProgress(null);
+      }
     }
   };
 
@@ -433,7 +518,9 @@ export function UploadDataModal({
   const activeParsed = savedSummary?.parsed ?? previewParsed;
   const partialNotes: string[] = [];
   if (activeParsed?.missingRack) {
-    partialNotes.push("kolom kode rak tidak ditemukan (diisi '-')");
+    partialNotes.push(
+      'kolom kode rak tidak ditemukan (part baru dialokasikan otomatis ke rak Ruang A)'
+    );
   }
   if (activeParsed?.missingPrice) {
     partialNotes.push('kolom harga tidak ditemukan (dapat dilengkapi dari referensi Honda Cengkareng)');
@@ -666,7 +753,7 @@ export function UploadDataModal({
                   </div>
                   <div>
                     <span className="block text-[#52525B]">
-                      {savedSummary ? 'Berhasil Disimpan' : 'Part Unik Siap Simpan'}
+                      {savedSummary ? 'Total Part Tersimpan' : 'Part Unik Siap Simpan'}
                     </span>
                     <span className="tabular-nums text-sm font-bold text-[#166534]">
                       {activeParsed.validRows.length}
@@ -702,10 +789,24 @@ export function UploadDataModal({
                           {savedSummary.classification.localOrExcelCount}
                         </span>
                       </div>
+                      <div>
+                        <span className="block text-[#52525B]">Rak Dummy Ruang A Baru Dibuat</span>
+                        <span className="tabular-nums text-sm font-bold text-[#18181B]">
+                          {savedSummary.newDummyRacksCreated}
+                        </span>
+                      </div>
+                      {savedSummary.collisionsResolvedCount > 0 && (
+                        <div>
+                          <span className="block text-[#52525B]">Bentrok Rak Dummy Dipindahkan</span>
+                          <span className="tabular-nums text-sm font-bold text-[#166534]">
+                            {savedSummary.collisionsResolvedCount}
+                          </span>
+                        </div>
+                      )}
                     </>
                   )}
                   <div>
-                    <span className="block text-[#52525B]">Duplikat Digabung</span>
+                    <span className="block text-[#52525B]">Kode Part Duplikat Digabung</span>
                     <span className="tabular-nums text-sm font-bold text-[#18181B]">
                       {activeParsed.duplicateMergedCount}
                     </span>
@@ -812,6 +913,30 @@ export function UploadDataModal({
           </div>
         </div>
       </div>
+
+      <RackCollisionModal
+        isOpen={pendingCollisionState !== null}
+        collisions={pendingCollisionState?.collisions ?? []}
+        occupiedRackCodes={pendingCollisionState?.occupiedRackCodes}
+        isSubmitting={isSaving}
+        onConfirmRelocations={async (resolutions) => {
+          if (!pendingCollisionState) return;
+          await executeStageTwoDatabaseSave({
+            fileName: pendingCollisionState.fileName,
+            finalParsed: pendingCollisionState.finalParsed,
+            newDummyRacksCreated: pendingCollisionState.newDummyRacksCreated,
+            classification: pendingCollisionState.classification,
+            relocations: resolutions,
+          });
+        }}
+        onCancel={() => {
+          if (isSaving) return;
+          setPendingCollisionState(null);
+          setIsSaving(false);
+          setUploadStage('idle');
+          setAiProgress(null);
+        }}
+      />
     </div>
   );
 }

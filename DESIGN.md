@@ -39,8 +39,8 @@
 - `Upload`: tombol pembuka modal Upload Data Baru di header Admin Asist.
 - `FileClock`: tombol pembuka panel Riwayat Upload di header Admin Asist.
 - `CloudDownload`: tombol sinkronisasi batch harga referensi Honda Cengkareng dan alias AI (10 part/batch) di header Admin Asist.
-- `LayoutGrid`: tombol pembuka modal Peta Rak Aksesoris & Apparel (22 kode rak standar lintas 4 zona) di header Admin Asist.
-- `Pencil`: tombol aksi edit cepat satu baris part di tabel Admin Asist.
+- `LayoutGrid`: tombol pembuka modal Peta Rak Gudang (Ruang A Sparepart Fast/Slow `A-01-XXX`/`A-02-XXX` serta 22 kode rak standar Aksesoris & Apparel lintas 4 zona) di header Admin Asist.
+- `Pencil`: tombol aksi edit cepat satu baris part di tabel Admin Asist (termasuk deteksi bentrok rak dummy via `RackCollisionModal` sesuai R-31 agar kode rak part sebenarnya dapat mengambil alih slot rak dummy dengan memindahkan part dummy ke slot kosong berikutnya).
 - `Download`: tombol unduh template CSV gudang pada modal Upload Data Baru.
 - `History`: ikon item riwayat pencarian di dropdown riwayat.
 - `Trash2`: tombol hapus riwayat pencarian.

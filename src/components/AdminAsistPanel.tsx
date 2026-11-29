@@ -665,6 +665,7 @@ export function AdminAsistPanel({
         {hasLoadedEditModal && (
           <EditPartModal
             part={editingPart}
+            allParts={parts}
             racks={warehouseRacks}
             onClose={() => setEditingPart(null)}
             onSave={async (payload) => {

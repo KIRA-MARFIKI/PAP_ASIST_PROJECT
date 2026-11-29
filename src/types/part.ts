@@ -78,6 +78,25 @@ export interface SearchPartResponse {
   results: SearchResultItem[];
 }
 
+export interface RackCollisionItem {
+  contestedRackCode: string;
+  incomingPartCodeKey: string;
+  incomingPartCodeDisplay: string;
+  incomingOfficialName: string;
+  displacedPartCodeKey: string;
+  displacedPartCodeDisplay: string;
+  displacedOfficialName: string;
+  displacedCategory: PartCategory;
+  displacedItemGroup: ItemGroup;
+  suggestedNewRackCode: string;
+}
+
+export interface RackCollisionResolution {
+  displacedPartCodeKey: string;
+  newRackCode: string;
+  isDummyRack: boolean;
+}
+
 export interface SinglePartUpdatePayload {
   partCodeKey: string;
   namaResmi: string;
@@ -93,6 +112,7 @@ export interface SinglePartUpdatePayload {
   stockKnown: boolean;
   aliases: string[];
   photoFile?: File | null;
+  relocations?: RackCollisionResolution[];
 }
 
 export type SearchStatus = 'idle' | 'loading' | 'success' | 'empty' | 'error';
@@ -104,6 +124,7 @@ export interface ParsedWarehouseRow {
   kodeRak: string;
   itemGroup: ItemGroup;
   isDummyRack: boolean;
+  hasExplicitRack?: boolean;
   harga: number | null;
   priceSource: PriceSource;
   kategori: PartCategory;

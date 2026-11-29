@@ -53,6 +53,7 @@ import {
   CategoryId,
   CategoryThumbnailsMap,
   PartItem,
+  RackCollisionResolution,
   SearchResultItem,
   SearchStatus,
   SinglePartUpdatePayload,
@@ -721,13 +722,14 @@ export function App() {
   const handleProcessUpload = useCallback(
     async (
       fileName: string,
-      parsed: WarehouseParseResult
+      parsed: WarehouseParseResult,
+      relocations: RackCollisionResolution[] = []
     ): Promise<{ saved: boolean; storageError?: string }> => {
       let storageError: string | undefined;
       let upsertFailed = false;
 
       if (parsed.validRows.length > 0) {
-        const upsertResult = await upsertWarehouseParts(parsed.validRows, parts);
+        const upsertResult = await upsertWarehouseParts(parsed.validRows, parts, relocations);
         setParts(upsertResult.parts);
         if (upsertResult.upsertFailed) {
           upsertFailed = true;

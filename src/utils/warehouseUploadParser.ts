@@ -551,9 +551,9 @@ export async function parseWarehouseFile(file: File): Promise<WarehouseParseResu
       partCode: row.kodePart,
       officialName: resolvedName,
     });
-    const hasExplicitRack = row.kodeRak !== '-';
+    const hasExplicitRack = row.kodeRak !== '-' && row.kodeRak.trim() !== '';
     const finalRackCode = hasExplicitRack
-      ? row.kodeRak
+      ? row.kodeRak.trim()
       : rackSuggestion.suggestedRackCode || '-';
     const isDummyRack = !hasExplicitRack && Boolean(rackSuggestion.suggestedRackCode);
     const itemGroup = rackSuggestion.itemGroup;
@@ -562,37 +562,50 @@ export async function parseWarehouseFile(file: File): Promise<WarehouseParseResu
     if (existing) {
       duplicateMergedCount += 1;
 
-      const existingIsPlaceholder = existing.namaResmi.startsWith('Kode Pengganti:');
-      const incomingIsPlaceholder = resolvedName.startsWith('Kode Pengganti:');
+      const isPlaceholderName = (val: string) =>
+        !val || /^kode\s+pengganti:/i.test(val.trim()) || /^\d{10,12}$/.test(val.trim());
+      const existingIsPlaceholder = isPlaceholderName(existing.namaResmi);
+      const incomingIsPlaceholder = isPlaceholderName(resolvedName);
 
       const chosenName =
-        existingIsPlaceholder && !incomingIsPlaceholder ? resolvedName : existing.namaResmi;
-      const chosenCategory =
-        row.explicitCategory ??
-        (existingIsPlaceholder && !incomingIsPlaceholder
-          ? classifyHondaPartCategory(chosenName, existing.normalizedKey)
-          : existing.kategori);
+        existingIsPlaceholder && !incomingIsPlaceholder
+          ? resolvedName
+          : !incomingIsPlaceholder && resolvedName.length > existing.namaResmi.length
+            ? resolvedName
+            : existing.namaResmi;
       const chosenHasExplicitCategory =
         hasExplicitCategory || Boolean(existing.hasExplicitCategory);
+      const chosenCategory =
+        row.explicitCategory ??
+        (existing.hasExplicitCategory
+          ? existing.kategori
+          : classifyHondaPartCategory(chosenName, existing.normalizedKey));
 
       const mergedAliases = Array.from(new Set([...existing.aliases, ...aliasesSet]));
-      const existingHasRealRack = existing.kodeRak !== '-' && !existing.isDummyRack;
-      const chosenRack = existingHasRealRack
-        ? existing.kodeRak
-        : hasExplicitRack
-          ? row.kodeRak
+      const existingHasExplicitRack = Boolean(existing.hasExplicitRack);
+      const chosenHasExplicitRack = hasExplicitRack || existingHasExplicitRack;
+      const chosenRack = hasExplicitRack
+        ? row.kodeRak.trim()
+        : existingHasExplicitRack
+          ? existing.kodeRak
           : existing.kodeRak !== '-'
             ? existing.kodeRak
             : finalRackCode;
-      const chosenIsDummyRack = existingHasRealRack
+      const chosenIsDummyRack = chosenHasExplicitRack
         ? false
-        : hasExplicitRack
-          ? false
-          : existing.kodeRak !== '-'
-            ? existing.isDummyRack
-            : isDummyRack;
+        : existing.kodeRak !== '-'
+          ? existing.isDummyRack
+          : isDummyRack;
       const chosenItemGroup =
         existing.itemGroup !== 'sparepart' ? existing.itemGroup : itemGroup;
+
+      const incomingHasValidPrice = row.harga !== null && row.harga > 0;
+      const chosenHarga = incomingHasValidPrice ? row.harga : existing.harga;
+      const chosenPriceSource = incomingHasValidPrice ? row.priceSource : existing.priceSource;
+
+      const chosenStok = row.stockKnown && row.stok !== null ? row.stok : existing.stok;
+      const chosenStokMin =
+        row.stokMinimum !== null ? row.stokMinimum : existing.stokMinimum;
 
       mergedByKey.set(row.normalizedKey, {
         ...existing,
@@ -600,12 +613,13 @@ export async function parseWarehouseFile(file: File): Promise<WarehouseParseResu
         kodeRak: chosenRack,
         itemGroup: chosenItemGroup,
         isDummyRack: chosenIsDummyRack,
-        harga: existing.harga !== null ? existing.harga : row.harga,
-        priceSource: existing.harga !== null ? existing.priceSource : row.priceSource,
+        hasExplicitRack: chosenHasExplicitRack,
+        harga: chosenHarga,
+        priceSource: chosenPriceSource,
         kategori: chosenCategory,
         hasExplicitCategory: chosenHasExplicitCategory,
-        stok: existing.stockKnown ? existing.stok : row.stok,
-        stokMinimum: existing.stokMinimum !== null ? existing.stokMinimum : row.stokMinimum,
+        stok: chosenStok,
+        stokMinimum: chosenStokMin,
         stockKnown: existing.stockKnown || row.stockKnown,
         substitutedBy: existing.substitutedBy || substitutedBy,
         aliases: mergedAliases,
@@ -619,6 +633,7 @@ export async function parseWarehouseFile(file: File): Promise<WarehouseParseResu
         kodeRak: finalRackCode,
         itemGroup,
         isDummyRack,
+        hasExplicitRack,
         harga: row.harga,
         priceSource: row.priceSource,
         kategori,

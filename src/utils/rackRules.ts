@@ -298,3 +298,113 @@ export function resolveAccessoryApparelRack(input: {
     isDummyRack: false,
   };
 }
+
+export function formatRuangARackCode(category: 'fast' | 'slow', sequence: number): string {
+  const prefix = category === 'fast' ? 'A-01-' : 'A-02-';
+  const safeSequence = Math.max(1, Math.floor(Number.isFinite(sequence) ? sequence : 1));
+  return `${prefix}${String(safeSequence).padStart(3, '0')}`;
+}
+
+export function isRuangARackCode(rackCode: string): {
+  valid: boolean;
+  category?: 'fast' | 'slow';
+  sequence?: number;
+} {
+  const trimmed = (rackCode || '').trim();
+  const match = /^A-(01|02)-(\d{3,})$/i.exec(trimmed);
+  if (!match) {
+    return { valid: false };
+  }
+  return {
+    valid: true,
+    category: match[1] === '01' ? 'fast' : 'slow',
+    sequence: Number(match[2]),
+  };
+}
+
+export interface RuangASequenceAllocator {
+  isOccupied: (rackCode: string) => boolean;
+  reserve: (rackCode: string) => void;
+  release: (rackCode: string) => void;
+  peekNext: (category: 'fast' | 'slow') => string;
+  allocateNext: (category: 'fast' | 'slow') => string;
+}
+
+export function createRuangASequenceAllocator(
+  existingParts: ReadonlyArray<{ kodePart?: string; kodeRak: string }>
+): RuangASequenceAllocator {
+  const occupiedSet = new Set<string>();
+
+  for (const item of existingParts) {
+    const clean = (item.kodeRak || '').trim().toUpperCase();
+    if (clean && clean !== '-') {
+      occupiedSet.add(clean);
+    }
+  }
+
+  let nextFastCursor = 1;
+  let nextSlowCursor = 1;
+
+  const isOccupied = (rackCode: string): boolean => {
+    const clean = (rackCode || '').trim().toUpperCase();
+    if (!clean || clean === '-') return false;
+    return occupiedSet.has(clean);
+  };
+
+  const reserve = (rackCode: string): void => {
+    const clean = (rackCode || '').trim().toUpperCase();
+    if (clean && clean !== '-') {
+      occupiedSet.add(clean);
+    }
+  };
+
+  const release = (rackCode: string): void => {
+    const clean = (rackCode || '').trim().toUpperCase();
+    if (!clean || clean === '-') return;
+    occupiedSet.delete(clean);
+    const parsed = isRuangARackCode(clean);
+    if (parsed.valid && parsed.sequence) {
+      if (parsed.category === 'fast' && parsed.sequence < nextFastCursor) {
+        nextFastCursor = parsed.sequence;
+      } else if (parsed.category === 'slow' && parsed.sequence < nextSlowCursor) {
+        nextSlowCursor = parsed.sequence;
+      }
+    }
+  };
+
+  const peekNext = (category: 'fast' | 'slow'): string => {
+    let seq = category === 'fast' ? nextFastCursor : nextSlowCursor;
+    while (true) {
+      const candidate = formatRuangARackCode(category, seq);
+      if (!occupiedSet.has(candidate)) {
+        return candidate;
+      }
+      seq += 1;
+    }
+  };
+
+  const allocateNext = (category: 'fast' | 'slow'): string => {
+    let seq = category === 'fast' ? nextFastCursor : nextSlowCursor;
+    while (true) {
+      const candidate = formatRuangARackCode(category, seq);
+      if (!occupiedSet.has(candidate)) {
+        occupiedSet.add(candidate);
+        if (category === 'fast') {
+          nextFastCursor = seq + 1;
+        } else {
+          nextSlowCursor = seq + 1;
+        }
+        return candidate;
+      }
+      seq += 1;
+    }
+  };
+
+  return {
+    isOccupied,
+    reserve,
+    release,
+    peekNext,
+    allocateNext,
+  };
+}
