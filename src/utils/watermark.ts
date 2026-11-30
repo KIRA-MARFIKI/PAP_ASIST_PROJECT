@@ -4,7 +4,9 @@
  * di masa depan wajib menggunakan helper di file ini sebelum output disimpan atau diunduh.
  */
 
-const DEFAULT_WATERMARK_SRC = '/Pap.webp';
+import papWatermark from '../assets/Pap.webp';
+
+const DEFAULT_WATERMARK_SRC = papWatermark;
 
 let cachedSpritePromise: Promise<HTMLCanvasElement> | null = null;
 let cachedSpriteSrc = '';

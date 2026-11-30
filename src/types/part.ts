@@ -65,6 +65,10 @@ export interface SearchResultItem {
   statusLabel?: string | null;
   sourceUrl?: string | null;
   subType?: CategorySubType;
+  compatibleModels?: string | null;
+  substituteCodes?: string[];
+  variantLabel?: 'ABS' | 'CBS' | 'ISS' | 'STD' | 'TOKICO' | 'NISSIN' | null;
+  packageLabel?: string | null;
 }
 
 export interface SearchPartResponse {
@@ -75,6 +79,7 @@ export interface SearchPartResponse {
   source: 'warehouse-direct' | 'gemini-free' | 'catalog-cache';
   confidence?: 'high' | 'medium' | 'low';
   visualNotes?: string | null;
+  correctionNote?: string | null;
   results: SearchResultItem[];
 }
 

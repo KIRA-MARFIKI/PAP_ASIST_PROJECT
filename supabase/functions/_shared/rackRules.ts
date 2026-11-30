@@ -287,3 +287,284 @@ export function resolveAccessoryApparelRack(input: {
     isDummyRack: false,
   };
 }
+
+export function formatRuangARackCode(category: 'fast' | 'slow', sequence: number): string {
+  const prefix = category === 'fast' ? 'A-01-' : 'A-02-';
+  const safeSeq = Math.max(1, Math.floor(Number.isFinite(sequence) ? sequence : 1));
+  return `${prefix}${String(safeSeq).padStart(3, '0')}`;
+}
+
+export function isRuangARackCode(rackCode: string): {
+  valid: boolean;
+  category?: 'fast' | 'slow';
+  sequence?: number;
+} {
+  const trimmed = (rackCode || '').trim();
+  const match = /^A-(01|02)-(\d{3,})$/i.exec(trimmed);
+  if (!match) return { valid: false };
+  return {
+    valid: true,
+    category: match[1] === '01' ? 'fast' : 'slow',
+    sequence: Number(match[2]),
+  };
+}
+
+const FAST_MOVING_PREFIX_5 = new Set([
+  '06455', // Pad Set Front Brake
+  '06435', // Pad Set Rear Brake
+  '06430', // Shoe Set Brake
+  '43130', // Brake Shoe
+  '45105', // Pad Comp Brake
+  '98056', // Spark Plug
+  '98059', // Spark Plug
+  '98069', // Spark Plug
+  '98079', // Spark Plug
+  '31916', // Spark Plug
+  '31917', // Spark Plug
+  '31926', // Spark Plug
+  '17210', // Element Comp Air Cleaner
+  '17220', // Element Air Cleaner
+  '23100', // Belt Drive (V-Belt)
+  '22123', // Roller Set Weight
+  '22011', // Piece Set Slide
+  '08232', // AHM Engine Oil
+  '08234', // AHM Gear Oil
+  '08203', // Brake Fluid
+  '08294', // Coolant
+  '15410', // Oil Filter Element
+  '15412', // Oil Filter
+  '31500', // Battery / Aki
+  '34901', // Bulb Headlight
+  '34905', // Bulb Winker
+  '34906', // Bulb Stop/Tail
+  '42711', // Tire
+  '44711', // Tire Front
+  '91051', // Wheel Bearing
+  '06406', // Drive Chain Kit
+]);
+
+const SLOW_OVERRIDE_PATTERN =
+  /\b(caliper\s+sub\s+assy|master\s+cylinder|cylinder\s+sub\s+assy|case\s+sub\s+assy\s+air|cover\s+sub\s+assy\s+air|duct\s+air\s+cleaner|tube\s+air\s+cleaner|seal\s+air\s+cleaner|housing\s+air\s+cleaner|stay\s+battery|box\s+battery|cover\s+battery|cap\s+noise\s+suppressor|cap\s+assy\s+noise|pump\s+assy\s+oil|seal\s+oil|bolt\s+drain|cap\s+oil\s+filler|gauge\s+oil\s+level)\b/i;
+
+const FAST_MOVING_NAME_PATTERN =
+  /\b(pad\s+set|shoe\s+set|brake\s+pad|brake\s+shoe|kampas\s+rem|kanvas\s+rem|dispad|spark\s+plug|busi\b|element\s+(?:comp\s+)?air\s+cleaner|filter\s+udara|saringan\s+udara|belt\s+drive|v-?belt|van\s*belt|roller\s+(?:set|comp)|weight\s+set\s+clutch|kampas\s+ganda|piece\s+set\s+slide|slider\s+cvt|mpx\s*[123]?|spx\s*[12]?|engine\s+oil|oli\s+mesin|gear\s+oil|oli\s+gardan|transmission\s+gear\s+oil|brake\s+fluid|minyak\s+rem|coolant|air\s+radiator|chain\s+lube|injector\s+cleaner|element\s+oil\s+filter|filter\s+oli|battery\b|aki\b|accu\b|bulb\b|bohlam|drive\s+chain\s+kit|paket\s+gir|gear\s+set|tire\b|ban\s+luar|ban\s+dalam|tube\s+tire|cable\s+(?:comp\s+)?(?:throttle|brake|clutch)|kabel\s+(?:gas|rem|kopling))\b/i;
+
+export function classifyHondaPartCategory(
+  officialName: string,
+  partCode?: string
+): 'fast' | 'slow' {
+  const cleanName = (officialName || '').trim();
+  const normCode = normalizeCode(partCode);
+  const prefix5 = normCode.slice(0, 5);
+
+  if (SLOW_OVERRIDE_PATTERN.test(cleanName)) {
+    return 'slow';
+  }
+  if (prefix5.length === 5 && FAST_MOVING_PREFIX_5.has(prefix5)) {
+    return 'fast';
+  }
+  if (FAST_MOVING_NAME_PATTERN.test(cleanName)) {
+    return 'fast';
+  }
+  return 'slow';
+}
+
+export interface CatalogDummyRackInput {
+  partCode: string;
+  officialName: string;
+  userQuery?: string;
+}
+
+export interface CatalogDummyRackOutput {
+  rackCode: string;
+  isDummyRack: boolean;
+  itemGroup: ItemGroup;
+  zoneLabel: string | null;
+  category: 'fast' | 'slow';
+}
+
+// deno-lint-ignore no-explicit-any
+export async function assignCatalogDummyRacks(
+  // deno-lint-ignore no-explicit-any
+  supabase: any,
+  items: CatalogDummyRackInput[]
+): Promise<CatalogDummyRackOutput[]> {
+  if (items.length === 0) return [];
+
+  const outputs: Array<CatalogDummyRackOutput | null> = new Array(items.length).fill(null);
+  const pendingSpareparts: Array<{
+    index: number;
+    cacheKey: string;
+    partCode: string;
+    officialName: string;
+    category: 'fast' | 'slow';
+  }> = [];
+
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i];
+    const acc = resolveAccessoryApparelRack({
+      partCode: item.partCode,
+      officialName: item.officialName,
+      userQuery: item.userQuery,
+    });
+    const cat = classifyHondaPartCategory(item.officialName, item.partCode);
+
+    if (acc.suggestedRackCode) {
+      outputs[i] = {
+        rackCode: acc.suggestedRackCode,
+        isDummyRack: true,
+        itemGroup: acc.itemGroup,
+        zoneLabel: acc.zoneLabel,
+        category: cat,
+      };
+      continue;
+    }
+
+    const normKey =
+      normalizeCode(item.partCode && item.partCode !== '-' ? item.partCode : '') ||
+      normalizeCode(item.officialName) ||
+      `ITEM${i + 1}`;
+
+    pendingSpareparts.push({
+      index: i,
+      cacheKey: `dummyrack:${normKey}`,
+      partCode: item.partCode,
+      officialName: item.officialName,
+      category: cat,
+    });
+  }
+
+  if (pendingSpareparts.length === 0) {
+    return outputs as CatalogDummyRackOutput[];
+  }
+
+  const occupiedSet = new Set<string>();
+  let maxWarehouseFast = 144;
+  let maxWarehouseSlow = 440;
+
+  try {
+    const [{ data: whRows }, { data: cachedDummyRows }] = await Promise.all([
+      supabase.from('warehouse_parts').select('rack_code').limit(2000),
+      supabase
+        .from('catalog_cache')
+        .select('query_normalized, official_name')
+        .like('query_normalized', 'dummyrack:%')
+        .limit(1000),
+    ]);
+
+    if (Array.isArray(whRows)) {
+      maxWarehouseFast = 0;
+      maxWarehouseSlow = 0;
+      for (const r of whRows as Array<{ rack_code?: string }>) {
+        const clean = (r.rack_code || '').trim().toUpperCase();
+        if (!clean || clean === '-') continue;
+        occupiedSet.add(clean);
+        const parsed = isRuangARackCode(clean);
+        if (parsed.valid && parsed.sequence) {
+          if (parsed.category === 'fast' && parsed.sequence > maxWarehouseFast) {
+            maxWarehouseFast = parsed.sequence;
+          } else if (parsed.category === 'slow' && parsed.sequence > maxWarehouseSlow) {
+            maxWarehouseSlow = parsed.sequence;
+          }
+        }
+      }
+    }
+
+    const validCachedByKey = new Map<string, string>();
+    if (Array.isArray(cachedDummyRows)) {
+      for (const row of cachedDummyRows as Array<{
+        query_normalized?: string;
+        official_name?: string;
+      }>) {
+        const key = (row.query_normalized || '').trim();
+        const code = (row.official_name || '').trim().toUpperCase();
+        const parsed = isRuangARackCode(code);
+        if (!key || !parsed.valid || !parsed.sequence) continue;
+        const minAllowed =
+          parsed.category === 'fast' ? maxWarehouseFast + 1 : maxWarehouseSlow + 1;
+        if (parsed.sequence >= minAllowed && !occupiedSet.has(code)) {
+          validCachedByKey.set(key, code);
+          occupiedSet.add(code);
+        }
+      }
+    }
+
+    let nextFastSeq = maxWarehouseFast + 1;
+    let nextSlowSeq = maxWarehouseSlow + 1;
+    const upserts: Array<Record<string, unknown>> = [];
+    const newlyAllocatedByKey = new Map<string, string>();
+
+    for (const sp of pendingSpareparts) {
+      const existingCached =
+        validCachedByKey.get(sp.cacheKey) || newlyAllocatedByKey.get(sp.cacheKey);
+      if (existingCached) {
+        outputs[sp.index] = {
+          rackCode: existingCached,
+          isDummyRack: true,
+          itemGroup: 'sparepart',
+          zoneLabel: 'Ruang A',
+          category: sp.category,
+        };
+        continue;
+      }
+
+      let seq = sp.category === 'fast' ? nextFastSeq : nextSlowSeq;
+      let candidate = formatRuangARackCode(sp.category, seq);
+      while (occupiedSet.has(candidate)) {
+        seq += 1;
+        candidate = formatRuangARackCode(sp.category, seq);
+      }
+      occupiedSet.add(candidate);
+      newlyAllocatedByKey.set(sp.cacheKey, candidate);
+      if (sp.category === 'fast') {
+        nextFastSeq = seq + 1;
+      } else {
+        nextSlowSeq = seq + 1;
+      }
+
+      outputs[sp.index] = {
+        rackCode: candidate,
+        isDummyRack: true,
+        itemGroup: 'sparepart',
+        zoneLabel: 'Ruang A',
+        category: sp.category,
+      };
+
+      upserts.push({
+        query_normalized: sp.cacheKey,
+        official_name: candidate,
+        part_codes: sp.partCode && sp.partCode !== '-' ? [sp.partCode] : [],
+        catalog_photo_url: null,
+        source_url: null,
+        citations: [],
+        cached_at: new Date().toISOString(),
+      });
+    }
+
+    if (upserts.length > 0) {
+      await supabase.from('catalog_cache').upsert(upserts, {
+        onConflict: 'query_normalized',
+      });
+    }
+  } catch {
+    let fallbackFast = maxWarehouseFast + 1;
+    let fallbackSlow = maxWarehouseSlow + 1;
+    for (const sp of pendingSpareparts) {
+      if (outputs[sp.index]) continue;
+      const code =
+        sp.category === 'fast'
+          ? formatRuangARackCode('fast', fallbackFast++)
+          : formatRuangARackCode('slow', fallbackSlow++);
+      outputs[sp.index] = {
+        rackCode: code,
+        isDummyRack: true,
+        itemGroup: 'sparepart',
+        zoneLabel: 'Ruang A',
+        category: sp.category,
+      };
+    }
+  }
+
+  return outputs as CatalogDummyRackOutput[];
+}
+

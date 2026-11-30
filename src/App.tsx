@@ -117,6 +117,7 @@ export function App() {
   const [officialQueryName, setOfficialQueryName] = useState('');
   const [results, setResults] = useState<SearchResultItem[]>([]);
   const [searchNote, setSearchNote] = useState('');
+  const [correctionNote, setCorrectionNote] = useState('');
   const [aiNotice, setAiNotice] = useState<AiNoticeState | null>(null);
 
   const [activeCategory, setActiveCategory] = useState<CategoryId | null>(null);
@@ -490,6 +491,7 @@ export function App() {
       setLoadingMode(activeImage ? 'image' : 'text');
       setStatus('loading');
       setSearchNote('');
+      setCorrectionNote('');
       setResults([]);
 
       try {
@@ -519,6 +521,7 @@ export function App() {
 
         setOfficialQueryName(searchResponse.translatedQuery || activeQuery.toUpperCase());
         setSearchNote(searchResponse.visualNotes || '');
+        setCorrectionNote(searchResponse.correctionNote || '');
 
         if (searchResponse.results.length === 0) {
           setResults([]);
@@ -1120,22 +1123,33 @@ export function App() {
             {status === 'loading' && <SearchLoadingState mode={loadingMode} />}
 
             {status !== 'loading' && officialQueryName && status !== 'error' && (
-              <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-                <p className="text-xs sm:text-sm text-[#52525B]">
-                  {activeCategory ? 'Kategori: ' : 'Dicari sebagai: '}
-                  <span className="font-semibold text-[#18181B]">
-                    {officialQueryName}
-                  </span>
-                </p>
+              <div className="mb-4 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs sm:text-sm text-[#52525B]">
+                    {activeCategory ? 'Kategori: ' : 'Dicari sebagai: '}
+                    <span className="font-semibold text-[#18181B]">
+                      {officialQueryName}
+                    </span>
+                  </p>
 
-                {activeCategory && (
-                  <button
-                    type="button"
-                    onClick={handleResetHome}
-                    className="inline-flex min-h-[44px] cursor-pointer items-center rounded-[8px] border border-[#E4E4E7] bg-white px-3 text-xs font-semibold text-[#18181B] transition-colors hover:bg-[#F4F4F5] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#CC0000]"
+                  {activeCategory && (
+                    <button
+                      type="button"
+                      onClick={handleResetHome}
+                      className="inline-flex min-h-[44px] cursor-pointer items-center rounded-[8px] border border-[#E4E4E7] bg-white px-3 text-xs font-semibold text-[#18181B] transition-colors hover:bg-[#F4F4F5] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#CC0000]"
+                    >
+                      Kembali ke Beranda
+                    </button>
+                  )}
+                </div>
+
+                {correctionNote && (
+                  <div
+                    role="status"
+                    className="rounded-[8px] border border-[#B45309]/35 bg-[#FFFBEB] px-3.5 py-2.5 text-xs sm:text-sm font-medium text-[#78350F]"
                   >
-                    Kembali ke Beranda
-                  </button>
+                    {correctionNote}
+                  </div>
                 )}
               </div>
             )}
@@ -1182,7 +1196,7 @@ export function App() {
               <div className="py-12 text-center text-sm text-[#52525B]">
                 {activeCategory
                   ? 'Belum ada suku cadang yang dapat ditampilkan untuk kategori ini.'
-                  : 'Part tidak ditemukan. Coba nama lain atau foto part.'}
+                  : searchNote || 'Part tidak ditemukan. Coba nama lain atau foto part.'}
               </div>
             )}
 

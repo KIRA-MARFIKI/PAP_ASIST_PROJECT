@@ -1,3 +1,5 @@
+import papWatermark from '../assets/Pap.webp';
+
 interface SurfaceWatermarkProps {
   variant?: 'light' | 'dark' | 'compact';
 }
@@ -15,10 +17,13 @@ export function WatermarkOverlay() {
         {GLOBAL_TILES.map((index) => (
           <img
             key={index}
-            src="/Pap.webp"
+            src={papWatermark}
             alt=""
             width={240}
             height={360}
+            onError={(e) => {
+              e.currentTarget.style.display = 'none';
+            }}
             className="h-24 w-auto object-contain opacity-[0.065] mix-blend-multiply"
           />
         ))}
@@ -35,10 +40,13 @@ export function SurfaceWatermark({ variant = 'light' }: SurfaceWatermarkProps) {
         className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center overflow-hidden select-none"
       >
         <img
-          src="/Pap.webp"
+          src={papWatermark}
           alt=""
           width={240}
           height={360}
+          onError={(e) => {
+            e.currentTarget.style.display = 'none';
+          }}
           className="h-12 w-auto -rotate-[18deg] object-contain opacity-[0.09] mix-blend-multiply"
         />
       </div>
@@ -52,10 +60,13 @@ export function SurfaceWatermark({ variant = 'light' }: SurfaceWatermarkProps) {
         className="pointer-events-none absolute inset-0 z-10 flex items-end justify-end overflow-hidden p-3 select-none"
       >
         <img
-          src="/Pap.webp"
+          src={papWatermark}
           alt=""
           width={240}
           height={360}
+          onError={(e) => {
+            e.currentTarget.style.display = 'none';
+          }}
           className="h-10 w-auto rounded-[4px] bg-white/85 p-1 object-contain opacity-65"
         />
       </div>
@@ -71,10 +82,13 @@ export function SurfaceWatermark({ variant = 'light' }: SurfaceWatermarkProps) {
         {SURFACE_TILES.map((index) => (
           <img
             key={index}
-            src="/Pap.webp"
+            src={papWatermark}
             alt=""
             width={240}
             height={360}
+            onError={(e) => {
+              e.currentTarget.style.display = 'none';
+            }}
             className="h-20 w-auto object-contain opacity-[0.065] mix-blend-multiply"
           />
         ))}

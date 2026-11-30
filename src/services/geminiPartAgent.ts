@@ -44,6 +44,10 @@ interface EdgeMergedResult {
   stockStatus: WarehouseStockStatus;
   statusLabel?: string | null;
   sourceUrl?: string | null;
+  compatibleModels?: string | null;
+  substituteCodes?: string[];
+  variantLabel?: 'ABS' | 'CBS' | 'ISS' | 'STD' | 'TOKICO' | 'NISSIN' | null;
+  packageLabel?: string | null;
 }
 
 interface EdgeSearchResponse {
@@ -54,6 +58,7 @@ interface EdgeSearchResponse {
   source?: 'warehouse-direct' | 'gemini-free' | 'catalog-cache';
   confidence?: 'high' | 'medium' | 'low';
   visualNotes?: string | null;
+  correctionNote?: string | null;
   results?: EdgeMergedResult[];
   errorType?: string;
   message?: string;
@@ -133,6 +138,10 @@ function mapEdgeResponse(data: EdgeSearchResponse, fallbackQuery: string): Searc
         stockStatus: item.stockStatus,
         statusLabel: item.statusLabel ?? null,
         sourceUrl: item.sourceUrl ?? null,
+        compatibleModels: item.compatibleModels ?? null,
+        substituteCodes: Array.isArray(item.substituteCodes) ? item.substituteCodes : [],
+        variantLabel: item.variantLabel ?? null,
+        packageLabel: item.packageLabel ?? null,
       }))
     : [];
 
@@ -142,6 +151,7 @@ function mapEdgeResponse(data: EdgeSearchResponse, fallbackQuery: string): Searc
     source: data.source || 'gemini-free',
     confidence: data.confidence,
     visualNotes: data.visualNotes ?? null,
+    correctionNote: data.correctionNote ?? null,
     results,
   };
 }

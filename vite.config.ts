@@ -8,6 +8,7 @@ export default defineConfig({
     legalComments: 'external',
   },
   build: {
+    assetsInlineLimit: 0,
     rollupOptions: {
       output: {
         manualChunks(id) {

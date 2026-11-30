@@ -8,6 +8,7 @@ import {
   normalizePartCode,
   searchCengkarengCatalogTerm,
 } from '../_shared/cengkarengCatalog.ts';
+import { assignCatalogDummyRacks } from '../_shared/rackRules.ts';
 
 const CACHE_TTL_HOURS = 24;
 const MAX_PRODUCTS_PER_CATEGORY = 12;
@@ -454,8 +455,34 @@ async function crossCheckWithWarehouse(
     }
   }
 
+  const dummyRackInputs: Array<{ partCode: string; officialName: string }> = [];
+  const dummyRackIndices: number[] = [];
+
+  products.forEach((item, idx) => {
+    const warehouse = item.normalizedCode ? warehouseByCode.get(item.normalizedCode) : undefined;
+    if (!warehouse || !warehouse.rack_code || warehouse.rack_code === '-') {
+      dummyRackIndices.push(idx);
+      dummyRackInputs.push({
+        partCode: warehouse?.part_code_display || item.partCode,
+        officialName: warehouse?.official_name || item.title,
+      });
+    }
+  });
+
+  const assignedDummyRacks =
+    dummyRackInputs.length > 0
+      ? await assignCatalogDummyRacks(supabase, dummyRackInputs)
+      : [];
+  const assignedRackByProductIdx = new Map<number, string>();
+  dummyRackIndices.forEach((prodIdx, i) => {
+    if (assignedDummyRacks[i]) {
+      assignedRackByProductIdx.set(prodIdx, assignedDummyRacks[i].rackCode);
+    }
+  });
+
   return products.map((item, idx) => {
     const warehouse = item.normalizedCode ? warehouseByCode.get(item.normalizedCode) : undefined;
+    const assignedDummyRack = assignedRackByProductIdx.get(idx) || 'A-01-145';
 
     if (warehouse) {
       const dbPrice =
@@ -478,16 +505,20 @@ async function crossCheckWithWarehouse(
           : 'none';
 
       const stockKnown = Boolean(warehouse.stock_known);
+      const validRack =
+        warehouse.rack_code && warehouse.rack_code !== '-'
+          ? warehouse.rack_code
+          : assignedDummyRack;
 
       return {
         id: `cat-${warehouse.part_code}-${idx}`,
         photoUrl: warehouse.photo_url || item.photoUrl,
         officialName: warehouse.official_name || item.title,
         partCode: warehouse.part_code_display || item.partCode,
-        rackCode: warehouse.rack_code || '-',
+        rackCode: validRack,
         price: finalPrice,
         priceSource: finalPriceSource,
-        stock: stockKnown ? warehouse.stock : null,
+        stock: stockKnown && warehouse.stock !== null ? Number(warehouse.stock) : 0,
         minStock: stockKnown ? warehouse.min_stock : null,
         stockKnown,
         substitutedBy: warehouse.substituted_by ?? null,
@@ -504,16 +535,16 @@ async function crossCheckWithWarehouse(
       photoUrl: item.photoUrl,
       officialName: item.title,
       partCode: item.partCode,
-      rackCode: '-',
+      rackCode: assignedDummyRack,
       price: item.priceIdr,
       priceSource: item.priceIdr !== null ? 'cengkareng' : 'none',
-      stock: null,
-      minStock: null,
-      stockKnown: false,
+      stock: 0,
+      minStock: 0,
+      stockKnown: true,
       substitutedBy: null,
       inWarehouse: false,
-      stockStatus: 'belum_di_gudang',
-      statusLabel: 'Belum ada di Honda Menara Agung Padang Panjang',
+      stockStatus: 'tidak_tersedia',
+      statusLabel: null,
       sourceUrl: item.url || buildCatalogSearchUrl(item.partCode !== '-' ? item.partCode : item.title),
       subType: item.subType,
     };
