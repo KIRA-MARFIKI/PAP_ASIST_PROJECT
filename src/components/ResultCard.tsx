@@ -17,11 +17,16 @@ function getSafeExternalUrl(raw?: string | null): string | null {
 
 export function ResultCard({ part }: ResultCardProps) {
   const [imgSrc, setImgSrc] = useState(part.foto);
+  const [showAllCompat, setShowAllCompat] = useState(false);
   const safeSourceUrl = getSafeExternalUrl(part.sourceUrl);
 
   useEffect(() => {
     setImgSrc(part.foto);
   }, [part.foto]);
+
+  useEffect(() => {
+    setShowAllCompat(false);
+  }, [part.id]);
 
   const displayStock =
     !part.inWarehouse || !part.stockKnown || part.stok === null || part.stok < 0
@@ -149,10 +154,44 @@ export function ResultCard({ part }: ResultCardProps) {
             </p>
           )}
 
-          {part.compatibleModels && (
-            <p className="mt-1 truncate text-[11px] font-medium text-[#52525B]">
-              Cocok untuk: <span className="text-[#27272A]">{part.compatibleModels}</span>
-            </p>
+          {part.compatibleDetails && part.compatibleDetails.length > 0 ? (
+            <div className="mt-1.5 space-y-1">
+              {(showAllCompat
+                ? part.compatibleDetails
+                : part.compatibleDetails.slice(0, 2)
+              ).map((detail, idx) => (
+                <p
+                  key={`${detail.label}-${idx}`}
+                  className="text-[11px] font-medium leading-snug text-[#52525B] tabular-nums"
+                >
+                  Cocok untuk:{' '}
+                  <span className="font-semibold text-[#27272A]">{detail.label}</span>
+                  {detail.years.length > 0 && (
+                    <>
+                      . tahun :{' '}
+                      <span className="text-[#27272A]">{detail.years.join(', ')}</span>
+                    </>
+                  )}
+                </p>
+              ))}
+              {part.compatibleDetails.length > 2 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllCompat((prev) => !prev)}
+                  className="inline-flex min-h-[44px] items-center text-[11px] font-semibold text-[#CC0000] hover:underline focus:outline-none"
+                >
+                  {showAllCompat
+                    ? 'Sembunyikan'
+                    : `Lihat ${part.compatibleDetails.length - 2} motor lainnya`}
+                </button>
+              )}
+            </div>
+          ) : (
+            part.compatibleModels && (
+              <p className="mt-1 truncate text-[11px] font-medium text-[#52525B]">
+                Cocok untuk: <span className="text-[#27272A]">{part.compatibleModels}</span>
+              </p>
+            )
           )}
         </div>
       </div>

@@ -3,8 +3,10 @@ import { getCorsHeaders } from '../_shared/cors.ts';
 import {
   BrakeOrFeatureVariant,
   buildCatalogSearchUrl,
+  buildStructuredCompatibilityDetails,
   CengkarengCandidate,
   CengkarengLookupResult,
+  CompatibleDetailItem,
   doesCompatibilityMatch,
   fetchDetailPageMeta,
   fetchProductCompatibilityByPartCode,
@@ -61,6 +63,12 @@ interface GeminiClassificationOutput {
   is_honda_motorcycle_part: boolean;
   rejection_reason: string | null;
   official_name: string;
+  part_context?: string | null;
+  part_family_terms?: string[];
+  vehicle_family?: string | null;
+  target_cc?: number | null;
+  target_year?: number | null;
+  correction_note?: string | null;
   model_hint: string | null;
   side_hint: SideHint;
   search_keywords: string[];
@@ -111,6 +119,7 @@ interface MergedPartResult {
   statusLabel: string | null;
   sourceUrl: string | null;
   compatibleModels?: string | null;
+  compatibleDetails?: CompatibleDetailItem[];
   substituteCodes?: string[];
   variantLabel?: BrakeOrFeatureVariant;
   packageLabel?: string | null;
@@ -222,6 +231,9 @@ type PartTypeGroup =
   | 'front_brake_pad'
   | 'rear_brake'
   | 'brake_pad_any'
+  | 'brake_switch'
+  | 'cylinder_head_cover_gasket'
+  | 'cylinder_head_gasket'
   | 'clutch_weight'
   | 'front_tire'
   | 'rear_tire'
@@ -571,6 +583,54 @@ function detectDeterministicPartIntent(rawQuery: string): DeterministicPartInten
     };
   }
 
+  // Layer 1 (Kamus Bengkel Menara Agung): Paking Tutup Deksel / Tutup Klep (12391%) vs Paking Deksel / Kop (12251%)
+  if (
+    /\b(perpak|paking|packing|gasket|karet)\s+(tutup\s+(deksel|dexel|klep|kop)|cylinder\s*head\s*cover|head\s*cover)\b/.test(
+      lower
+    ) ||
+    /\btutup\s+(deksel|dexel|klep|kop)\b/.test(lower)
+  ) {
+    return {
+      partTypeGroup: 'cylinder_head_cover_gasket',
+      officialName: 'GASKET, CYLINDER HEAD COVER',
+      positionFilter,
+      partFamilyTerms: ['GASKET CYLINDER HEAD COVER', 'HEAD COVER', 'TUTUP KLEP'],
+      secondaryRelatedTerms: [],
+      baseSearchTerms: ['paking tutup klep', 'gasket head cover'],
+      warehouseCodePrefixes: ['12391'],
+    };
+  }
+
+  if (
+    /\b(perpak|paking|packing|gasket)\s+(deksel|dexel|kop|cylinder\s*head)\b/.test(lower) ||
+    /\b(perpak|paking|packing)\s+head\b/.test(lower)
+  ) {
+    return {
+      partTypeGroup: 'cylinder_head_gasket',
+      officialName: 'GASKET, CYLINDER HEAD',
+      positionFilter,
+      partFamilyTerms: ['GASKET CYLINDER HEAD', 'GASKET, CYLINDER HEAD', 'DEKSEL', 'KOP'],
+      secondaryRelatedTerms: [],
+      baseSearchTerms: ['gasket cylinder head', 'paking kop'],
+      warehouseCodePrefixes: ['12251'],
+    };
+  }
+
+  if (
+    /\b(switch|swit|suwit|saklar|sakelar)\s+(?:lampu\s+)?(rem|stop|brake)\b/.test(lower) ||
+    /\bstop\s*switch\b/.test(lower)
+  ) {
+    return {
+      partTypeGroup: 'brake_switch',
+      officialName: 'SWITCH ASSY, STOP',
+      positionFilter,
+      partFamilyTerms: ['SWITCH REM', 'SWITCH ASSY FR STOP', 'SWITCH ASSY RR STOP', 'SWITCH ASSY'],
+      secondaryRelatedTerms: [],
+      baseSearchTerms: ['switch rem', 'swit rem'],
+      warehouseCodePrefixes: ['35340', '35350'],
+    };
+  }
+
   if (/\b(aki|accu|battery|baterai)\b/.test(lower)) {
     return {
       partTypeGroup: 'battery',
@@ -888,6 +948,53 @@ function matchesPartTypeAndPosition(
     );
   }
 
+  if (intent.partTypeGroup === 'cylinder_head_cover_gasket') {
+    if (normCode.length >= 5) {
+      return prefix5 === '12391';
+    }
+    return (
+      /\b(HEAD\s*COVER|TUTUP\s*(?:KLEP|DEKSEL|DEXEL|KOP))\b/.test(upper) &&
+      /\b(GASKET|PAKING|PERPAK|KARET)\b/.test(upper)
+    );
+  }
+
+  if (intent.partTypeGroup === 'cylinder_head_gasket') {
+    if (normCode.length >= 5) {
+      return prefix5 === '12251';
+    }
+    if (
+      /\b(COVER|TUTUP|CYLINDER\s*COMP|HEAD\s*COMP|CARBURETOR|INLET|EXHAUST|CLUTCH|CRANKCASE|BOLT|DOWEL|O-?RING|SEAL)\b/.test(
+        upper
+      )
+    ) {
+      return false;
+    }
+    return /\b(GASKET[,.\s]*CYLINDER\s*HEAD|CYLINDER\s*HEAD\s*GASKET|PAKING\s*(?:KOP|DEKSEL|DEXEL|HEAD)|PERPAK\s*(?:KOP|DEKSEL|DEXEL|HEAD))\b/.test(
+      upper
+    );
+  }
+
+  if (intent.partTypeGroup === 'brake_switch') {
+    const isSwitch =
+      prefix5 === '35340' ||
+      prefix5 === '35350' ||
+      /\b(SWITCH\s*REM|SW\s*AS+Y.*STOP|SWITCH\s*AS+Y.*STOP|STOP\s*SWITCH)\b/.test(upper);
+    if (!isSwitch) return false;
+    const isUnrelated =
+      /\b(MASTER\s*REM|CYLINDER|HANDLE|HANDEL|LEVER|HOSE|SELANG|CALIPER|PIRINGAN)\b/.test(upper);
+    if (isUnrelated) return false;
+    if (intent.positionFilter === 'FR') {
+      if (/\b(BELAKANG|REAR|\bRR\b)\b/.test(upper) && !/\b(DEPAN|FRONT|\bFR\b)\b/.test(upper)) {
+        return false;
+      }
+    } else if (intent.positionFilter === 'RR') {
+      if (/\b(DEPAN|FRONT|\bFR\b)\b/.test(upper) && !/\b(BELAKANG|REAR|\bRR\b)\b/.test(upper)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   if (intent.positionFilter === 'FR') {
     if (/\b(BELAKANG|REAR|\bRR\b)\b/.test(upper) && !/\b(DEPAN|FRONT|\bFR\b)\b/.test(upper)) {
       return false;
@@ -917,18 +1024,24 @@ function formatDisplayTranslatedQuery(
   officialName: string,
   targetModelDisplay: string | null,
   targetYear: number | null,
-  targetVariant: BrakeOrFeatureVariant = null
+  targetVariant: BrakeOrFeatureVariant = null,
+  isAllCcInFamily = false
 ): string {
   const cleanName = cleanOfficialNameTypos(officialName || '');
   const qualifiers: string[] = [];
   if (targetModelDisplay) {
     qualifiers.push(targetModelDisplay);
   }
+  if (isAllCcInFamily) {
+    qualifiers.push('Semua CC');
+  }
   if (targetVariant) {
     qualifiers.push(targetVariant);
   }
   if (targetYear !== null) {
     qualifiers.push(`Tahun ${targetYear}`);
+  } else if (targetModelDisplay && isAllCcInFamily) {
+    qualifiers.push('Semua Tahun');
   }
   if (qualifiers.length === 0) return cleanName;
   return `${cleanName} (${qualifiers.join(', ')})`;
@@ -982,6 +1095,35 @@ function parseGeminiJson(rawText: string): GeminiClassificationOutput | null {
       typeof parsed.visual_notes === 'string' && parsed.visual_notes.trim().length > 0
         ? parsed.visual_notes.trim()
         : null;
+    const partContext =
+      typeof parsed.part_context === 'string' && parsed.part_context.trim().length > 0
+        ? parsed.part_context.trim().toUpperCase()
+        : null;
+    const partFamilyTerms = Array.isArray(parsed.part_family_terms)
+      ? parsed.part_family_terms
+        .filter((item: unknown): item is string => typeof item === 'string' && item.trim().length > 0)
+        .map((item: string) => item.trim().toUpperCase())
+        .slice(0, 6)
+      : [];
+    const vehicleFamily =
+      typeof parsed.vehicle_family === 'string' && parsed.vehicle_family.trim().length > 0
+        ? parsed.vehicle_family.trim()
+        : null;
+    const targetCc =
+      typeof parsed.target_cc === 'number' && Number.isFinite(parsed.target_cc) && parsed.target_cc >= 50
+        ? Math.round(parsed.target_cc)
+        : null;
+    const targetYear =
+      typeof parsed.target_year === 'number' &&
+        Number.isFinite(parsed.target_year) &&
+        parsed.target_year >= 1995 &&
+        parsed.target_year <= 2030
+        ? Math.round(parsed.target_year)
+        : null;
+    const correctionNote =
+      typeof parsed.correction_note === 'string' && parsed.correction_note.trim().length > 0
+        ? parsed.correction_note.trim()
+        : null;
 
     if (isHondaPart && !officialName && guessedPartCodes.length === 0) return null;
 
@@ -989,6 +1131,12 @@ function parseGeminiJson(rawText: string): GeminiClassificationOutput | null {
       is_honda_motorcycle_part: isHondaPart,
       rejection_reason: rejectionReason,
       official_name: officialName,
+      part_context: partContext,
+      part_family_terms: partFamilyTerms,
+      vehicle_family: vehicleFamily,
+      target_cc: targetCc,
+      target_year: targetYear,
+      correction_note: correctionNote,
       model_hint: modelHint,
       side_hint: sideHint,
       search_keywords: searchKeywords,
@@ -1003,19 +1151,26 @@ function parseGeminiJson(rawText: string): GeminiClassificationOutput | null {
 
 const SYSTEM_PROMPT = `Anda adalah spesialis suku cadang resmi motor Honda Indonesia (AHM / Honda Genuine Parts, Honda Genuine Accessories / HGA, dan Honda Genuine Apparel) untuk gudang Honda Menara Agung Padang Panjang.
 
+ATURAN ANALISIS KONTEKS HIERARKIS 4 LAPIS:
+Pecah setiap permintaan menjadi 4 lapisan sebelum memilih part:
+1. Lapisan 1 - Konteks Part (Istilah bengkel Menara Agung):
+   - "batang padi" -> "PIPE COMP FR FORK"
+   - "perpak deksel" / "paking deksel" / "paking kop" / "gasket kop" -> "GASKET, CYLINDER HEAD"
+   - "perpak tutup deksel" / "karet tutup deksel" / "paking tutup klep" -> "GASKET, CYLINDER HEAD COVER"
+   - "switch rem" / "swit rem" -> "SWITCH ASSY, FR STOP" / "SWITCH ASSY, RR STOP"
+   - "komsteer" -> "RACE STEERING KIT"
+   - "bosh arm" -> "BUSH, ENGINE HANGER"
+   - "mika lampu" -> "LENS COMP"
+   - "master rem" -> "CYLINDER SET MASTER" (Seal Master)
+2. Lapisan 2 - Keluarga Motor (vehicle_family): pisahkan nama dasar keluarga motor (mis. "vario", "beat", "scoopy", "cb", "pcx") dari kapasitas mesin.
+3. Lapisan 3 - Kapasitas Mesin (target_cc): isi angka CC jika disebut (mis. 125, 150, 160), atau null jika mekanik tidak menyebut CC. Catatan koreksi: Honda CB tidak punya 160cc di Indonesia, jika user tulis "CB 160cc" set correction_note bahwa kemungkinan CB150R / CBR150R atau CB150X.
+4. Lapisan 4 - Tahun Motor (target_year): isi tahun (4 digit) jika disebut, atau null jika tidak disebut.
+
 ATURAN CAKUPAN KETAT:
 - HANYA TERIMA ("is_honda_motorcycle_part": true) permintaan terkait:
   1. Suku cadang motor Honda dan bahan habis pakai motor Honda (oli, minyak rem, chain lube, coolant, grease, busi, ban, baut, cover/body, mesin, CVT, kelistrikan, rangka, kaki-kaki).
   2. Honda Genuine Accessories (HGA) & paket bundling aksesoris motor Honda (awalan kode 0800A..., garnish, visor, windshield, panel step floor, karpet pijakan, seat cover, rear carrier, top box, crash bar, hand guard, tank pad).
   3. Honda Genuine Apparel resmi motor Honda (jaket, baju, kaos, t-shirt, polo, jersey, hoodie, helm Honda / TRX, sarung tangan / glove, topi / cap, pouch / poct, waistbag, dompet, gelang, patch / stiker baju, pin, lanyard, gantungan kunci Honda).
-- Tetap TERIMA istilah bengkel bahasa sehari-hari Indonesia atau daerah untuk part motor Honda, seperti:
-  - "batang padi" -> "PIPE COMP FR FORK"
-  - "karet tutup deksel" -> "GASKET COMP., CYLINDER HEAD COVER (OH)"
-  - "komsteer" -> "RACE STEERING KIT"
-  - "bosh arm" -> "BUSH, ENGINE HANGER"
-  - "mika lampu" -> "LENS COMP"
-  - "body vario 125 bagian kanan" -> "COVER R BODY" (model_hint: "Vario 125", side_hint: "right")
-  - "poct honda" / "pouch honda" -> "HONDA POUCH APPAREL"
 - TOLAK (set "is_honda_motorcycle_part": false) untuk:
   - Topik non-otomotif (resep makanan, coding, obrolan umum, cuaca, berita, matematika, pertanyaan pribadi, foto manusia/hewan/benda acak).
   - Suku cadang mobil (Avanza, Brio, Jazz, Innova, Xpander, dll).
@@ -1025,11 +1180,17 @@ Balas HANYA dengan 1 objek JSON valid sesuai format berikut:
 {
   "is_honda_motorcycle_part": true,
   "rejection_reason": null,
-  "official_name": "COVER R BODY",
+  "official_name": "GASKET, CYLINDER HEAD",
+  "part_context": "GASKET CYLINDER HEAD",
+  "part_family_terms": ["GASKET CYLINDER HEAD", "PAKING KOP", "PERPAK DEKSEL"],
+  "vehicle_family": "vario",
+  "target_cc": 125,
+  "target_year": 2020,
+  "correction_note": null,
   "model_hint": "Vario 125",
   "side_hint": "right" | "left" | "front" | "rear" | null,
-  "search_keywords": ["COVER R BODY Vario 125", "body kanan vario 125"],
-  "guessed_part_codes": ["83550-K60-B60ZA", "83550-KZR-600ZA"],
+  "search_keywords": ["GASKET CYLINDER HEAD Vario 125", "paking deksel vario 125"],
+  "guessed_part_codes": ["12251-K77-V01", "12251-KZR-601"],
   "confidence": "high" | "medium" | "low",
   "visual_notes": "ringkasan bentuk part jika input foto, atau null"
 }`;
@@ -1211,13 +1372,16 @@ async function mapCatalogCandidatesToResults(
   fallbackPhotoUrl: string | null,
   fallbackSourceUrl: string | null,
   rawQuery = '',
-  targetModel: string | null = null,
+  targetModel: string[] | string | null = null,
   targetYear: number | null = null,
   maxItems = 30,
   intentGroup: PartTypeGroup = 'general',
   targetVariant: BrakeOrFeatureVariant = null
 ): Promise<MergedPartResult[]> {
   const sliced = candidates.slice(0, maxItems);
+  const singleTargetModel = Array.isArray(targetModel)
+    ? (targetModel[0] ?? null)
+    : targetModel;
   const dummyRackInputs = sliced.map((item, idx) => {
     const displayCode = item.partCodes[0] || candidateCodes[idx] || '-';
     const resolvedName = cleanOfficialNameTypos(
@@ -1248,6 +1412,10 @@ async function mapCatalogCandidatesToResults(
       item.compatibleModels && item.compatibleModels.length > 0
         ? formatCompatibilitySummary(item.compatibleModels, targetModel, targetYear)
         : null;
+    const compatDetails =
+      item.compatibleModels && item.compatibleModels.length > 0
+        ? buildStructuredCompatibilityDetails(item.compatibleModels, targetModel, targetYear)
+        : [];
     const variantLabel = getVariantLabelForModel(
       {
         title: item.title,
@@ -1255,7 +1423,7 @@ async function mapCatalogCandidatesToResults(
         variantNotes: item.variantNotes,
         partCode: displayCode,
       },
-      targetModel,
+      singleTargetModel,
       targetVariant
     );
     const packageLabel = computePackageLabel(
@@ -1285,6 +1453,7 @@ async function mapCatalogCandidatesToResults(
       statusLabel: null,
       sourceUrl: item.url || fallbackSourceUrl,
       compatibleModels: compatSummary,
+      compatibleDetails: compatDetails,
       substituteCodes: item.substituteCodes ?? [],
       variantLabel,
       packageLabel,
@@ -1338,7 +1507,8 @@ async function mapWarehouseRowsToResults(
   compatSummaryByCode?: Map<string, string | null>,
   substitutesByCode?: Map<string, string[]>,
   variantLabelByCode?: Map<string, BrakeOrFeatureVariant>,
-  intentGroup: PartTypeGroup = 'general'
+  intentGroup: PartTypeGroup = 'general',
+  compatDetailsByCode?: Map<string, CompatibleDetailItem[]>
 ): Promise<MergedPartResult[]> {
   const missingRackIndices: number[] = [];
   const missingRackInputs: Array<{ partCode: string; officialName: string; userQuery?: string }> = [];
@@ -1403,6 +1573,7 @@ async function mapWarehouseRowsToResults(
       new Set([...extraSubs, ...(row.substituted_by ? [row.substituted_by] : [])].filter(Boolean))
     );
     const compatText = compatSummaryByCode?.get(row.part_code) ?? null;
+    const compatDetails = compatDetailsByCode?.get(row.part_code) ?? [];
     const packageLabel = computePackageLabel(
       row.part_code,
       `${cleanedOfficialName} ${compatText || ''}`,
@@ -1430,6 +1601,7 @@ async function mapWarehouseRowsToResults(
       statusLabel: null,
       sourceUrl: row.catalog_url || fallbackSourceUrl,
       compatibleModels: compatText,
+      compatibleDetails: compatDetails,
       substituteCodes: allSubs,
       variantLabel: variantLabelByCode?.get(row.part_code) ?? null,
       packageLabel,
@@ -1728,6 +1900,7 @@ async function executeBroadPartTypePipeline(params: {
   }
 
   const compatSummaryByCode = new Map<string, string | null>();
+  const compatDetailsByCode = new Map<string, CompatibleDetailItem[]>();
   const substitutesByCode = new Map<string, string[]>();
   const variantLabelByCode = new Map<string, BrakeOrFeatureVariant>();
 
@@ -1789,6 +1962,10 @@ async function executeBroadPartTypePipeline(params: {
           row.part_code,
           formatCompatibilitySummary(matchedCand.compatibleModels, null, null)
         );
+        compatDetailsByCode.set(
+          row.part_code,
+          buildStructuredCompatibilityDetails(matchedCand.compatibleModels, null, null)
+        );
       }
       if (matchedCand.substituteCodes && matchedCand.substituteCodes.length > 0) {
         substitutesByCode.set(row.part_code, matchedCand.substituteCodes);
@@ -1818,7 +1995,8 @@ async function executeBroadPartTypePipeline(params: {
     compatSummaryByCode,
     substitutesByCode,
     variantLabelByCode,
-    intent.partTypeGroup
+    intent.partTypeGroup,
+    compatDetailsByCode
   );
 
   const includedCodes = new Set<string>();
@@ -1979,6 +2157,7 @@ async function executeModelLockedVerifiedPipeline(params: {
   const verifiedCatalogCandidates: CengkarengCandidate[] = [];
   const verifiedCatalogByNormCode = new Map<string, CengkarengCandidate>();
   const compatSummaryByCode = new Map<string, string | null>();
+  const compatDetailsByCode = new Map<string, CompatibleDetailItem[]>();
   const substitutesByCode = new Map<string, string[]>();
   const variantLabelByCode = new Map<string, BrakeOrFeatureVariant>();
 
@@ -2000,15 +2179,16 @@ async function executeModelLockedVerifiedPipeline(params: {
         ? evaluatePartCodeVsTargetModel(primaryCode, targetFam, targetYear)
         : 'unknown';
 
-      if (targetYear !== null && codeEval === 'unrelated_conflict') {
-        continue;
-      }
-
       if (mergedModels.length > 0 && doesCompatibilityMatch(mergedModels, targetFam, targetYear)) {
         isVerified = true;
         matchedTargetFamily = targetFam;
         break;
       }
+
+      if (targetYear !== null && codeEval === 'unrelated_conflict') {
+        continue;
+      }
+
       if (mergedModels.length === 0 && codeEval === 'direct_match') {
         isVerified = true;
         matchedTargetFamily = targetFam;
@@ -2056,7 +2236,11 @@ async function executeModelLockedVerifiedPipeline(params: {
         }
         compatSummaryByCode.set(
           norm,
-          formatCompatibilitySummary(mergedModels, matchedTargetFamily, targetYear)
+          formatCompatibilitySummary(mergedModels, allTargetModels, targetYear)
+        );
+        compatDetailsByCode.set(
+          norm,
+          buildStructuredCompatibilityDetails(mergedModels, allTargetModels, targetYear)
         );
         if (subs.length > 0) {
           substitutesByCode.set(
@@ -2086,6 +2270,12 @@ async function executeModelLockedVerifiedPipeline(params: {
         }
         if (!compatSummaryByCode.has(subCode) && primaryCode) {
           compatSummaryByCode.set(subCode, compatSummaryByCode.get(primaryCode) ?? null);
+        }
+        if (!compatDetailsByCode.has(subCode) && primaryCode) {
+          const parentDetails = compatDetailsByCode.get(primaryCode);
+          if (parentDetails && parentDetails.length > 0) {
+            compatDetailsByCode.set(subCode, parentDetails);
+          }
         }
       }
     }
@@ -2156,6 +2346,17 @@ async function executeModelLockedVerifiedPipeline(params: {
         }
         if (!compatSummaryByCode.has(revCode)) {
           compatSummaryByCode.set(revCode, compatSummaryByCode.get(origCode) ?? null);
+        }
+        if (!compatDetailsByCode.has(revCode)) {
+          const origDetails = compatDetailsByCode.get(origCode);
+          if (origDetails && origDetails.length > 0) {
+            compatDetailsByCode.set(revCode, origDetails);
+          } else if (revCand.compatibleModels && revCand.compatibleModels.length > 0) {
+            compatDetailsByCode.set(
+              revCode,
+              buildStructuredCompatibilityDetails(revCand.compatibleModels, allTargetModels, targetYear)
+            );
+          }
         }
       }
 
@@ -2302,7 +2503,11 @@ async function executeModelLockedVerifiedPipeline(params: {
       warehouseCandidateMap.set(row.part_code, row);
       compatSummaryByCode.set(
         row.part_code,
-        formatCompatibilitySummary(compatRes.compatibleModels, matchedFam, targetYear)
+        formatCompatibilitySummary(compatRes.compatibleModels, allTargetModels, targetYear)
+      );
+      compatDetailsByCode.set(
+        row.part_code,
+        buildStructuredCompatibilityDetails(compatRes.compatibleModels, allTargetModels, targetYear)
       );
       if (variantLabel) {
         variantLabelByCode.set(row.part_code, variantLabel);
@@ -2319,9 +2524,13 @@ async function executeModelLockedVerifiedPipeline(params: {
 
   // 6. Gabungkan & urutkan 3 Tier: Tier 1 (gudang stok > 0), Tier 2 (gudang stok = 0), Tier 3 (katalog non-gudang)
   const verifiedWarehouseRows = Array.from(warehouseCandidateMap.values()).filter((row) => {
+    const matchedCand =
+      verifiedCatalogByNormCode.get(row.part_code) ||
+      (row.substituted_by ? verifiedCatalogByNormCode.get(row.substituted_by) : undefined);
+
     if (
       !matchesPartTypeAndPosition(
-        row.official_name,
+        matchedCand?.title || row.official_name,
         row.part_code,
         intent,
         officialName,
@@ -2330,9 +2539,6 @@ async function executeModelLockedVerifiedPipeline(params: {
     ) {
       return false;
     }
-    const matchedCand =
-      verifiedCatalogByNormCode.get(row.part_code) ||
-      (row.substituted_by ? verifiedCatalogByNormCode.get(row.substituted_by) : undefined);
 
     return candidateMatchesTargetVariant(
       {
@@ -2376,7 +2582,17 @@ async function executeModelLockedVerifiedPipeline(params: {
       ) {
         compatSummaryByCode.set(
           row.part_code,
-          formatCompatibilitySummary(matchedCand.compatibleModels, targetModel, targetYear)
+          formatCompatibilitySummary(matchedCand.compatibleModels, allTargetModels, targetYear)
+        );
+      }
+      if (
+        matchedCand.compatibleModels &&
+        matchedCand.compatibleModels.length > 0 &&
+        !(compatDetailsByCode.get(row.part_code)?.length)
+      ) {
+        compatDetailsByCode.set(
+          row.part_code,
+          buildStructuredCompatibilityDetails(matchedCand.compatibleModels, allTargetModels, targetYear)
         );
       }
       if (matchedCand.substituteCodes && matchedCand.substituteCodes.length > 0) {
@@ -2423,7 +2639,8 @@ async function executeModelLockedVerifiedPipeline(params: {
     compatSummaryByCode,
     substitutesByCode,
     variantLabelByCode,
-    intent.partTypeGroup
+    intent.partTypeGroup,
+    compatDetailsByCode
   );
 
   const includedNormCodes = new Set<string>();
@@ -2477,7 +2694,7 @@ async function executeModelLockedVerifiedPipeline(params: {
     null,
     buildCatalogSearchUrl(targetedTerms[0] || rawQuery),
     rawQuery,
-    targetModel,
+    allTargetModels,
     targetYear,
     Math.max(0, 30 - warehouseResults.length),
     intent.partTypeGroup,
@@ -2586,30 +2803,119 @@ Deno.serve(async (req: Request) => {
     const targetVariant = extractTargetVariantFromQuery(rawQuery);
     let sideHint: SideHint = inferSideHintFromQuery(rawQuery);
 
-    // 1. Jika pengguna memasukkan kode part persis (>= 8 karakter) tanpa model filter, cek langsung di gudang
+    // 1. Jika pengguna memasukkan kode part persis (>= 8 karakter) tanpa model filter, cek langsung di gudang + katalog indeks lokal
     if (
       normalizedQuery &&
       !rawImage &&
       normalizedQueryCode.length >= 8 &&
       initialModelExtraction.targetModel === null
     ) {
-      const { data: codeMatches } = await supabase
-        .from('warehouse_parts')
-        .select('*')
-        .or(`part_code.eq.${normalizedQueryCode},substituted_by.eq.${normalizedQueryCode}`)
-        .limit(10);
+      const [warehouseCodeRes, catalogCodeRes] = await Promise.all([
+        supabase
+          .from('warehouse_parts')
+          .select('*')
+          .or(`part_code.eq.${normalizedQueryCode},substituted_by.eq.${normalizedQueryCode}`)
+          .limit(10),
+        supabase
+          .from('honda_catalog_index')
+          .select('*')
+          .eq('part_code', normalizedQueryCode)
+          .limit(5),
+      ]);
 
-      if (Array.isArray(codeMatches) && codeMatches.length > 0) {
+      const codeMatches = Array.isArray(warehouseCodeRes.data)
+        ? (warehouseCodeRes.data as WarehouseRow[])
+        : [];
+      const catalogIndexRows = Array.isArray(catalogCodeRes.data)
+        ? (catalogCodeRes.data as CatalogIndexRow[])
+        : [];
+
+      const extraLookupCodes = Array.from(
+        new Set(
+          codeMatches
+            .flatMap((r) => [r.part_code, r.substituted_by || ''])
+            .map(normalizePartCode)
+            .filter((c) => c.length >= 5 && c !== normalizedQueryCode)
+        )
+      );
+
+      let allCatalogRows = [...catalogIndexRows];
+      if (extraLookupCodes.length > 0) {
+        const { data: extraCatRows } = await supabase
+          .from('honda_catalog_index')
+          .select('*')
+          .in('part_code', extraLookupCodes);
+        if (Array.isArray(extraCatRows)) {
+          allCatalogRows = [...allCatalogRows, ...(extraCatRows as CatalogIndexRow[])];
+        }
+      }
+
+      const compatSummaryByCode = new Map<string, string | null>();
+      const compatDetailsByCode = new Map<string, CompatibleDetailItem[]>();
+      const substitutesByCode = new Map<string, string[]>();
+      const catalogCandByCode = new Map<string, CengkarengCandidate>();
+
+      for (const row of allCatalogRows) {
+        const cand = mapCatalogIndexRowToCandidate(row);
+        const norm = normalizePartCode(row.part_code);
+        if (norm.length >= 5) {
+          catalogCandByCode.set(norm, cand);
+          const models = cand.compatibleModels ?? [];
+          if (models.length > 0) {
+            compatSummaryByCode.set(norm, formatCompatibilitySummary(models, null, null));
+            compatDetailsByCode.set(
+              norm,
+              buildStructuredCompatibilityDetails(models, null, null)
+            );
+          }
+          if (cand.substituteCodes && cand.substituteCodes.length > 0) {
+            substitutesByCode.set(norm, cand.substituteCodes.map(normalizePartCode).filter(Boolean));
+          }
+        }
+      }
+
+      if (codeMatches.length > 0) {
         const { rows: enrichedDirect, lastCatalogTier } = await enrichWarehouseRowsOnDemand(
           supabase,
-          codeMatches as WarehouseRow[]
+          codeMatches
         );
+        for (const row of enrichedDirect) {
+          const cand =
+            catalogCandByCode.get(row.part_code) ||
+            (row.substituted_by ? catalogCandByCode.get(row.substituted_by) : undefined);
+          if (cand) {
+            if (!row.photo_url && cand.photoUrl) row.photo_url = cand.photoUrl;
+            if (!row.catalog_url && cand.url) row.catalog_url = cand.url;
+            if ((row.price === null || row.price <= 0) && cand.priceIdr !== null) {
+              row.price = cand.priceIdr;
+              row.price_source = 'cengkareng';
+            }
+            if (cand.compatibleModels && cand.compatibleModels.length > 0) {
+              compatSummaryByCode.set(
+                row.part_code,
+                formatCompatibilitySummary(cand.compatibleModels, null, null)
+              );
+              compatDetailsByCode.set(
+                row.part_code,
+                buildStructuredCompatibilityDetails(cand.compatibleModels, null, null)
+              );
+            }
+            if (cand.substituteCodes && cand.substituteCodes.length > 0) {
+              substitutesByCode.set(row.part_code, cand.substituteCodes);
+            }
+          }
+        }
         const mappedDirect = await mapWarehouseRowsToResults(
           supabase,
           enrichedDirect,
           null,
           null,
-          rawQuery
+          rawQuery,
+          compatSummaryByCode,
+          substitutesByCode,
+          undefined,
+          'general',
+          compatDetailsByCode
         );
         return jsonResponse(req, {
           isHondaPart: true,
@@ -2623,6 +2929,39 @@ Deno.serve(async (req: Request) => {
           correctionNote: null,
           citations: [],
           results: mappedDirect,
+        });
+      }
+
+      if (allCatalogRows.length > 0) {
+        const directCands = allCatalogRows.map(mapCatalogIndexRowToCandidate);
+        const mappedCatalog = await mapCatalogCandidatesToResults(
+          supabase,
+          directCands,
+          directCands.map((c) => c.partCodes[0] || '-'),
+          cleanOfficialNameTypos(allCatalogRows[0].official_name || allCatalogRows[0].title),
+          null,
+          allCatalogRows[0].product_url || null,
+          rawQuery,
+          null,
+          null,
+          10
+        );
+        return jsonResponse(req, {
+          isHondaPart: true,
+          translatedQuery: cleanOfficialNameTypos(
+            allCatalogRows[0].official_name || allCatalogRows[0].title
+          ),
+          originalQuery: rawQuery,
+          source: 'catalog-cache',
+          confidence: 'high',
+          catalogTier: null,
+          sourceUrl: allCatalogRows[0].product_url || null,
+          visualNotes: null,
+          correctionNote: null,
+          citations: allCatalogRows
+            .filter((r) => r.product_url)
+            .map((r) => ({ title: r.title, url: r.product_url! })),
+          results: mappedCatalog,
         });
       }
     }
@@ -2652,7 +2991,8 @@ Deno.serve(async (req: Request) => {
         deterministicIntent.officialName,
         initialModelExtraction.targetModelDisplay,
         initialModelExtraction.targetYear,
-        targetVariant
+        targetVariant,
+        initialModelExtraction.isAllCcInFamily
       );
 
       return jsonResponse(req, {
@@ -2858,10 +3198,31 @@ Deno.serve(async (req: Request) => {
       confidence = aiOutput.confidence;
       visualNotes = aiOutput.visual_notes;
       sideHint = aiOutput.side_hint ?? sideHint;
-      modelHint = aiOutput.model_hint ?? modelHint;
+      modelHint =
+        aiOutput.model_hint ??
+        ([aiOutput.vehicle_family, aiOutput.target_cc ? `${aiOutput.target_cc}` : '']
+          .filter(Boolean)
+          .join(' ') || modelHint);
       aiKeywords = aiOutput.search_keywords;
 
       const resolvedModelInfo = extractTargetModelAndYearFromQuery(rawQuery, modelHint);
+      const effectiveTargetYear = resolvedModelInfo.targetYear ?? aiOutput.target_year ?? null;
+      const effectiveCorrectionNote =
+        resolvedModelInfo.modelCorrectionNote || aiOutput.correction_note || null;
+      const effectiveIntent: DeterministicPartIntent =
+        deterministicIntent.partTypeGroup === 'general' &&
+        (aiOutput.part_family_terms?.length || aiOutput.part_context || officialName)
+          ? {
+              ...deterministicIntent,
+              partFamilyTerms: Array.from(
+                new Set([
+                  ...(aiOutput.part_family_terms ?? []),
+                  ...(aiOutput.part_context ? [aiOutput.part_context] : []),
+                  officialName,
+                ])
+              ).slice(0, 5),
+            }
+          : deterministicIntent;
 
       // Jika model motor spesifik terdeteksi (baik dari query maupun dari AI model_hint), wajib gunakan Verified Model-Locked Pipeline!
       if (resolvedModelInfo.targetModel && resolvedModelInfo.targetModelDisplay) {
@@ -2869,11 +3230,11 @@ Deno.serve(async (req: Request) => {
           supabase,
           rawQuery: rawQuery || officialName,
           officialName,
-          intent: deterministicIntent,
+          intent: effectiveIntent,
           targetModel: resolvedModelInfo.targetModel,
           secondaryTargetModels: resolvedModelInfo.secondaryTargetModels,
           targetModelDisplay: resolvedModelInfo.targetModelDisplay,
-          targetYear: resolvedModelInfo.targetYear,
+          targetYear: effectiveTargetYear,
           targetVariant,
           sideHint,
           aiKeywords,
@@ -2882,8 +3243,9 @@ Deno.serve(async (req: Request) => {
         const displayLabel = formatDisplayTranslatedQuery(
           officialName,
           resolvedModelInfo.targetModelDisplay,
-          resolvedModelInfo.targetYear,
-          targetVariant
+          effectiveTargetYear,
+          targetVariant,
+          resolvedModelInfo.isAllCcInFamily
         );
 
         return jsonResponse(req, {
@@ -2895,7 +3257,7 @@ Deno.serve(async (req: Request) => {
           catalogTier: verified.catalogTier,
           sourceUrl: verified.sourceUrl,
           visualNotes: verified.emptyMessage || visualNotes,
-          correctionNote: resolvedModelInfo.modelCorrectionNote,
+          correctionNote: effectiveCorrectionNote,
           citations: verified.citations,
           results: verified.results,
         });

@@ -37,6 +37,11 @@ export type BrakeOrFeatureVariant =
   | 'NISSIN'
   | null;
 
+export interface CompatibleDetailItem {
+  label: string;
+  years: number[];
+}
+
 export interface CengkarengCandidate {
   title: string;
   officialName?: string | null;
@@ -910,12 +915,17 @@ export function parseHondaCompatibilityList(
     }
   }
 
-  // 2. Selalu parse segmen model yang dipisahkan tanda "/" pada judul produk (mis. "Seal Master Honda ADV 150 / ... / Scoopy K93 / Scoopy K2F / ... / Vario 125 K60 / Vario 160")
+  // 2. Selalu parse segmen model yang dipisahkan tanda "/", ",", atau "&" pada judul produk
   if (fallbackTitle.trim()) {
-    const titlePartAfterHonda = fallbackTitle.includes('Honda ')
-      ? fallbackTitle.slice(fallbackTitle.indexOf('Honda ') + 6)
-      : fallbackTitle;
-    const rawSegments = titlePartAfterHonda.split(/\s*\/\s*|\s*,\s*/);
+    let titleSlice = fallbackTitle.trim();
+    const hondaIdx = titleSlice.indexOf('Honda ');
+    if (hondaIdx !== -1) {
+      titleSlice = titleSlice.slice(hondaIdx + 6);
+    } else if (titleSlice.includes(' - ')) {
+      titleSlice = titleSlice.slice(titleSlice.indexOf(' - ') + 3);
+    }
+
+    const rawSegments = titleSlice.split(/\s*\/\s*|\s*,\s*|\s+&\s+/);
     const partMidCode = fallbackPartCode ? extractMiddleAhmCodeFromPartCode(fallbackPartCode) : null;
 
     for (const seg of rawSegments) {
@@ -937,6 +947,102 @@ export function parseHondaCompatibilityList(
   }
 
   return results;
+}
+
+export function cleanCompatibleModelLabel(raw: string): string {
+  let clean = decodeHtmlEntities(raw || '')
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!clean) return '';
+
+  // Jika berformat "<Nama Part> - <Nama Motor>" (mis. "Paking (Gasket Cylinder Head) - New Vario 150 eSP K59")
+  const dashIdx = clean.indexOf(' - ');
+  if (
+    dashIdx > 2 &&
+    /\b(gasket|paking|packing|switch|ban|kampas|seal|vanbelt|van\s*belt|handle|handel|master|kaca|spion|busi|filter|roller|lever|pad|shoe|cylinder)\b/i.test(
+      clean.slice(0, dashIdx)
+    )
+  ) {
+    clean = clean.slice(dashIdx + 3).trim();
+  }
+
+  // Hapus awalan "Honda " bila ada di label motor
+  clean = clean.replace(/^Honda\s+/i, '').trim();
+
+  // Hapus suffix tahun di dalam tanda kurung agar label bersih (mis. "Stylo 160 K3V (2024-2026)" -> "Stylo 160 K3V")
+  clean = clean
+    .replace(/\s*\(\s*(?:199\d|20[0-2]\d)[^)]*\)/gi, '')
+    .replace(/\s+\b(?:199\d|20[0-2]\d)\s*-\s*(?:199\d|20[0-2]\d|sekarang|now|kini|current)\b/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return clean;
+}
+
+export function buildStructuredCompatibilityDetails(
+  models: HondaCompatibleModel[],
+  allowedTargetModels?: string[] | string | null,
+  targetYear?: number | null
+): CompatibleDetailItem[] {
+  if (!models || models.length === 0) return [];
+
+  const targetList = Array.isArray(allowedTargetModels)
+    ? allowedTargetModels.map((m) => m.trim().toLowerCase()).filter(Boolean)
+    : typeof allowedTargetModels === 'string' && allowedTargetModels.trim()
+      ? [allowedTargetModels.trim().toLowerCase()]
+      : [];
+
+  const grouped = new Map<
+    string,
+    { label: string; years: Set<number>; matchesModel: boolean; matchesYear: boolean }
+  >();
+
+  for (const item of models) {
+    const label = cleanCompatibleModelLabel(item.raw);
+    if (!label) continue;
+    const key = label.toLowerCase();
+    const famLower = (item.modelFamily || '').trim().toLowerCase();
+    const isModelMatch = targetList.length > 0 && targetList.includes(famLower);
+    const yearsArr = Array.isArray(item.years)
+      ? item.years.filter((y) => Number.isFinite(y))
+      : [];
+    const isYearMatch =
+      isModelMatch &&
+      targetYear !== null &&
+      targetYear !== undefined &&
+      yearsArr.includes(targetYear);
+
+    const existing = grouped.get(key);
+    if (existing) {
+      for (const y of yearsArr) existing.years.add(y);
+      if (isModelMatch) existing.matchesModel = true;
+      if (isYearMatch) existing.matchesYear = true;
+    } else {
+      grouped.set(key, {
+        label,
+        years: new Set(yearsArr),
+        matchesModel: isModelMatch,
+        matchesYear: isYearMatch,
+      });
+    }
+  }
+
+  const entries = Array.from(grouped.values());
+  entries.sort((a, b) => {
+    if (a.matchesYear !== b.matchesYear) return a.matchesYear ? -1 : 1;
+    if (a.matchesModel !== b.matchesModel) return a.matchesModel ? -1 : 1;
+    const hasYearsA = a.years.size > 0 ? 1 : 0;
+    const hasYearsB = b.years.size > 0 ? 1 : 0;
+    if (hasYearsA !== hasYearsB) return hasYearsB - hasYearsA;
+    return 0;
+  });
+
+  return entries.map((e) => ({
+    label: e.label,
+    years: Array.from(e.years).sort((x, y) => x - y),
+  }));
 }
 
 export function doesCompatibilityMatch(
@@ -965,21 +1071,27 @@ export function doesCompatibilityMatch(
 
 export function formatCompatibilitySummary(
   models: HondaCompatibleModel[],
-  targetModel?: string | null,
+  targetModel?: string | string[] | null,
   targetYear?: number | null
 ): string | null {
   if (!models || models.length === 0) return null;
 
-  const targetLower = targetModel ? targetModel.trim().toLowerCase() : null;
-  const filtered = targetLower
-    ? models.filter((m) => {
-        if (m.modelFamily.toLowerCase() !== targetLower) return false;
-        if (targetYear !== null && targetYear !== undefined && m.years.length > 0) {
-          return m.years.includes(targetYear);
-        }
-        return true;
-      })
-    : models;
+  const targetList = Array.isArray(targetModel)
+    ? targetModel.map((m) => m.trim().toLowerCase()).filter(Boolean)
+    : typeof targetModel === 'string' && targetModel.trim()
+      ? [targetModel.trim().toLowerCase()]
+      : [];
+
+  const filtered =
+    targetList.length > 0
+      ? models.filter((m) => {
+          if (!targetList.includes(m.modelFamily.toLowerCase())) return false;
+          if (targetYear !== null && targetYear !== undefined && m.years.length > 0) {
+            return m.years.includes(targetYear);
+          }
+          return true;
+        })
+      : models;
 
   const listToUse = filtered.length > 0 ? filtered : models;
   const seenRaw = new Set<string>();

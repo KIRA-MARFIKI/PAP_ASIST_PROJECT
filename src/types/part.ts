@@ -45,6 +45,11 @@ export interface CategoryThumbnailInfo {
 
 export type CategoryThumbnailsMap = Partial<Record<CategoryId, CategoryThumbnailInfo>>;
 
+export interface CompatibleDetailItem {
+  label: string;
+  years: number[];
+}
+
 export interface SearchResultItem {
   id: string;
   foto: string;
@@ -66,6 +71,7 @@ export interface SearchResultItem {
   sourceUrl?: string | null;
   subType?: CategorySubType;
   compatibleModels?: string | null;
+  compatibleDetails?: CompatibleDetailItem[];
   substituteCodes?: string[];
   variantLabel?: 'ABS' | 'CBS' | 'ISS' | 'STD' | 'TOKICO' | 'NISSIN' | null;
   packageLabel?: string | null;

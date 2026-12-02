@@ -46,6 +46,7 @@ export const CANONICAL_MODEL_DISPLAY_LABELS: Record<string, string> = {
   spacy: 'Spacy',
   forza: 'Forza',
   sh150i: 'SH150i',
+  em1: 'EM1 e:',
 };
 
 export const HONDA_MODEL_CODE_MAP: Record<string, AhmModelCodeMeta> = {
@@ -464,6 +465,7 @@ const MODEL_FAMILY_PATTERNS: ReadonlyArray<{ family: string; regex: RegExp }> = 
   { family: 'spacy', regex: /\bspacy\b/i },
   { family: 'forza', regex: /\bforza(?:\s*250)?\b/i },
   { family: 'sh150i', regex: /\bsh\s*150(?:i)?\b/i },
+  { family: 'em1', regex: /\bem\s*1(?:\s*e:?)?\b/i },
 ];
 
 export function extractCanonicalModelFamiliesFromText(text: string): string[] {
@@ -519,19 +521,248 @@ export function extractCanonicalModelFamiliesFromText(text: string): string[] {
   return Array.from(new Set(found));
 }
 
-export function extractTargetModelAndYearFromQuery(
-  rawQuery: string,
-  aiModelHint?: string | null
-): {
+export interface HierarchicalVehicleContext {
+  vehicleFamily: string | null;
+  targetCc: number | null;
+  isAllCcInFamily: boolean;
+  allowedModelFamilies: string[];
   targetModel: string | null;
   secondaryTargetModels: string[];
   targetModelDisplay: string | null;
   targetYear: number | null;
   modelCorrectionNote: string | null;
-} {
+}
+
+interface VehicleFamilyCcMeta {
+  display: string;
+  supportedCcs: number[];
+  ccToFamilies: Record<number, string[]>;
+  allFamilies: string[];
+  isMultiCc: boolean;
+}
+
+export const VEHICLE_FAMILY_CC_MAP: Record<string, VehicleFamilyCcMeta> = {
+  vario: {
+    display: 'Vario',
+    supportedCcs: [110, 125, 150, 160],
+    ccToFamilies: {
+      110: ['vario 110'],
+      125: ['vario 125'],
+      150: ['vario 150'],
+      160: ['vario 160'],
+    },
+    allFamilies: ['vario 110', 'vario 125', 'vario 150', 'vario 160'],
+    isMultiCc: true,
+  },
+  pcx: {
+    display: 'PCX',
+    supportedCcs: [125, 150, 160],
+    ccToFamilies: {
+      125: ['pcx 150'],
+      150: ['pcx 150'],
+      160: ['pcx 160'],
+    },
+    allFamilies: ['pcx 150', 'pcx 160'],
+    isMultiCc: true,
+  },
+  adv: {
+    display: 'ADV',
+    supportedCcs: [150, 160],
+    ccToFamilies: {
+      150: ['adv 150'],
+      160: ['adv 160'],
+    },
+    allFamilies: ['adv 150', 'adv 160'],
+    isMultiCc: true,
+  },
+  cbr: {
+    display: 'CBR',
+    supportedCcs: [150, 250],
+    ccToFamilies: {
+      150: ['cbr150r'],
+      250: ['cbr250rr'],
+    },
+    allFamilies: ['cbr150r', 'cbr250rr'],
+    isMultiCc: true,
+  },
+  cb: {
+    display: 'CB',
+    supportedCcs: [150],
+    ccToFamilies: {
+      150: ['cb150r', 'cb150x', 'verza'],
+    },
+    allFamilies: ['cb150r', 'cb150x', 'verza'],
+    isMultiCc: true,
+  },
+  supra: {
+    display: 'Supra',
+    supportedCcs: [100, 125, 150],
+    ccToFamilies: {
+      100: ['supra x 125'],
+      125: ['supra x 125'],
+      150: ['supra gtr 150'],
+    },
+    allFamilies: ['supra x 125', 'supra gtr 150'],
+    isMultiCc: true,
+  },
+  revo: {
+    display: 'Revo',
+    supportedCcs: [100, 110],
+    ccToFamilies: {
+      100: ['revo'],
+      110: ['revo'],
+    },
+    allFamilies: ['revo'],
+    isMultiCc: false,
+  },
+  crf: {
+    display: 'CRF',
+    supportedCcs: [150, 250],
+    ccToFamilies: {
+      150: ['crf150l'],
+      250: ['crf150l'],
+    },
+    allFamilies: ['crf150l'],
+    isMultiCc: false,
+  },
+  beat: {
+    display: 'BeAT',
+    supportedCcs: [110],
+    ccToFamilies: { 110: ['beat'] },
+    allFamilies: ['beat'],
+    isMultiCc: false,
+  },
+  scoopy: {
+    display: 'Scoopy',
+    supportedCcs: [110],
+    ccToFamilies: { 110: ['scoopy'] },
+    allFamilies: ['scoopy'],
+    isMultiCc: false,
+  },
+  genio: {
+    display: 'Genio',
+    supportedCcs: [110],
+    ccToFamilies: { 110: ['genio'] },
+    allFamilies: ['genio'],
+    isMultiCc: false,
+  },
+  stylo: {
+    display: 'Stylo 160',
+    supportedCcs: [160],
+    ccToFamilies: { 160: ['stylo 160'] },
+    allFamilies: ['stylo 160'],
+    isMultiCc: false,
+  },
+  spacy: {
+    display: 'Spacy',
+    supportedCcs: [110],
+    ccToFamilies: { 110: ['spacy'] },
+    allFamilies: ['spacy'],
+    isMultiCc: false,
+  },
+  sonic: {
+    display: 'Sonic 150R',
+    supportedCcs: [150],
+    ccToFamilies: { 150: ['sonic 150r'] },
+    allFamilies: ['sonic 150r'],
+    isMultiCc: false,
+  },
+  forza: {
+    display: 'Forza',
+    supportedCcs: [250],
+    ccToFamilies: { 250: ['forza'] },
+    allFamilies: ['forza'],
+    isMultiCc: false,
+  },
+  em1: {
+    display: 'EM1 e:',
+    supportedCcs: [],
+    ccToFamilies: {},
+    allFamilies: ['em1'],
+    isMultiCc: false,
+  },
+};
+
+const FAMILY_TO_BASE_VEHICLE: Record<string, { vehicleFamily: string; cc: number | null }> = {
+  'vario 110': { vehicleFamily: 'vario', cc: 110 },
+  'vario 125': { vehicleFamily: 'vario', cc: 125 },
+  'vario 150': { vehicleFamily: 'vario', cc: 150 },
+  'vario 160': { vehicleFamily: 'vario', cc: 160 },
+  'pcx 150': { vehicleFamily: 'pcx', cc: 150 },
+  'pcx 160': { vehicleFamily: 'pcx', cc: 160 },
+  'adv 150': { vehicleFamily: 'adv', cc: 150 },
+  'adv 160': { vehicleFamily: 'adv', cc: 160 },
+  cbr150r: { vehicleFamily: 'cbr', cc: 150 },
+  cbr250rr: { vehicleFamily: 'cbr', cc: 250 },
+  cb150r: { vehicleFamily: 'cb', cc: 150 },
+  cb150x: { vehicleFamily: 'cb', cc: 150 },
+  verza: { vehicleFamily: 'cb', cc: 150 },
+  'supra x 125': { vehicleFamily: 'supra', cc: 125 },
+  'supra gtr 150': { vehicleFamily: 'supra', cc: 150 },
+  revo: { vehicleFamily: 'revo', cc: 110 },
+  crf150l: { vehicleFamily: 'crf', cc: 150 },
+  beat: { vehicleFamily: 'beat', cc: 110 },
+  scoopy: { vehicleFamily: 'scoopy', cc: 110 },
+  genio: { vehicleFamily: 'genio', cc: 110 },
+  'stylo 160': { vehicleFamily: 'stylo', cc: 160 },
+  spacy: { vehicleFamily: 'spacy', cc: 110 },
+  'sonic 150r': { vehicleFamily: 'sonic', cc: 150 },
+  forza: { vehicleFamily: 'forza', cc: 250 },
+  blade: { vehicleFamily: 'blade', cc: 110 },
+  'mega pro': { vehicleFamily: 'mega pro', cc: 150 },
+  tiger: { vehicleFamily: 'tiger', cc: 200 },
+  sh150i: { vehicleFamily: 'sh150i', cc: 150 },
+  em1: { vehicleFamily: 'em1', cc: null },
+};
+
+function detectBaseVehicleFamily(text: string): string | null {
+  const lower = text.trim().toLowerCase();
+  if (!lower) return null;
+  if (/\bsupra\b/.test(lower)) return 'supra';
+  if (/\bvario\b/.test(lower)) return 'vario';
+  if (/\bpcx\b/.test(lower)) return 'pcx';
+  if (/\badv\b/.test(lower)) return 'adv';
+  if (/\bcbr\b/.test(lower)) return 'cbr';
+  if (/\bcb\s*150\b|\bverza\b/.test(lower)) return 'cb';
+  if (/\bcrf\b/.test(lower)) return 'crf';
+  if (/\brevo\b/.test(lower)) return 'revo';
+  if (/\bbeat\b/.test(lower)) return 'beat';
+  if (/\bscoopy\b/.test(lower)) return 'scoopy';
+  if (/\bgenio\b/.test(lower)) return 'genio';
+  if (/\bstylo\b/.test(lower)) return 'stylo';
+  if (/\bspacy\b/.test(lower)) return 'spacy';
+  if (/\bsonic\b/.test(lower)) return 'sonic';
+  if (/\bforza\b/.test(lower)) return 'forza';
+  if (/\bem\s*1\b/.test(lower)) return 'em1';
+  if (/\bblade\b/.test(lower)) return 'blade';
+  if (/\bmega\s*pro\b/.test(lower)) return 'mega pro';
+  if (/\btiger\b/.test(lower)) return 'tiger';
+  return null;
+}
+
+function extractExplicitCcFromQuery(text: string): number | null {
+  // Hapus token tahun dan kode part panjang agar tidak salah baca sebagai CC
+  const cleaned = text
+    .replace(/\b(?:tahun|thn|th|untuk)\s*(?:199\d|20[0-2]\d)\b/gi, ' ')
+    .replace(/\b(?:199\d|20[0-2]\d)\b/g, ' ')
+    .replace(/\b[0-9]{4,5}[A-Z0-9]{5,10}\b/gi, ' ')
+    .replace(/\b[0-9A-Z]{5}-[0-9A-Z]{3}-[0-9A-Z]{2,5}\b/gi, ' ');
+
+  const match = cleaned.match(/\b(100|110|125|150|160|200|250)\s*(?:cc)?\b/i);
+  if (match?.[1]) {
+    const parsed = Number.parseInt(match[1], 10);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+export function extractTargetModelAndYearFromQuery(
+  rawQuery: string,
+  aiModelHint?: string | null
+): HierarchicalVehicleContext {
   let targetYear: number | null = null;
   const yearMatch =
-    rawQuery.match(/\b(?:tahun|thn|th)\s*(199\d|20[0-2]\d)\b/i) ||
+    rawQuery.match(/\b(?:tahun|thn|th|untuk)\s*(199\d|20[0-2]\d)\b/i) ||
     rawQuery.match(/\b(200\d|201\d|202[0-6])\b/);
   if (yearMatch?.[1]) {
     const parsedYear = Number.parseInt(yearMatch[1], 10);
@@ -544,6 +775,10 @@ export function extractTargetModelAndYearFromQuery(
   const lowerRaw = rawQuery.trim().toLowerCase();
   if (/\bcbr?\s*160(?:\s*cc|\s*r|\s*x)?\b/i.test(lowerRaw)) {
     return {
+      vehicleFamily: 'cb',
+      targetCc: 150,
+      isAllCcInFamily: false,
+      allowedModelFamilies: ['cb150r', 'cb150x'],
       targetModel: 'cb150r',
       secondaryTargetModels: ['cb150x'],
       targetModelDisplay: 'CB150R / CB150X',
@@ -554,6 +789,10 @@ export function extractTargetModelAndYearFromQuery(
   }
   if (/\bbeat\s*(?:125|150|160)(?:\s*cc)?\b/i.test(lowerRaw)) {
     return {
+      vehicleFamily: 'beat',
+      targetCc: 110,
+      isAllCcInFamily: false,
+      allowedModelFamilies: ['beat'],
       targetModel: 'beat',
       secondaryTargetModels: [],
       targetModelDisplay: 'BeAT',
@@ -564,6 +803,10 @@ export function extractTargetModelAndYearFromQuery(
   }
   if (/\bscoopy\s*(?:125|150|160)(?:\s*cc)?\b/i.test(lowerRaw)) {
     return {
+      vehicleFamily: 'scoopy',
+      targetCc: 110,
+      isAllCcInFamily: false,
+      allowedModelFamilies: ['scoopy'],
       targetModel: 'scoopy',
       secondaryTargetModels: [],
       targetModelDisplay: 'Scoopy',
@@ -574,6 +817,10 @@ export function extractTargetModelAndYearFromQuery(
   }
   if (/\bgenio\s*(?:125|150|160)(?:\s*cc)?\b/i.test(lowerRaw)) {
     return {
+      vehicleFamily: 'genio',
+      targetCc: 110,
+      isAllCcInFamily: false,
+      allowedModelFamilies: ['genio'],
       targetModel: 'genio',
       secondaryTargetModels: [],
       targetModelDisplay: 'Genio',
@@ -584,6 +831,10 @@ export function extractTargetModelAndYearFromQuery(
   }
   if (/\bstylo\s*(?:110|125|150)(?:\s*cc)?\b/i.test(lowerRaw)) {
     return {
+      vehicleFamily: 'stylo',
+      targetCc: 160,
+      isAllCcInFamily: false,
+      allowedModelFamilies: ['stylo 160'],
       targetModel: 'stylo 160',
       secondaryTargetModels: [],
       targetModelDisplay: 'Stylo 160',
@@ -593,16 +844,94 @@ export function extractTargetModelAndYearFromQuery(
     };
   }
 
-  const rawFamilies = extractCanonicalModelFamiliesFromText(rawQuery);
-  const hintFamilies = aiModelHint ? extractCanonicalModelFamiliesFromText(aiModelHint) : [];
-  const targetModel = rawFamilies[0] || hintFamilies[0] || null;
-  const secondaryTargetModels = rawFamilies.length > 1 ? rawFamilies.slice(1) : [];
+  // Layer 2 + Layer 3: Deteksi Vehicle Family + Filter CC
+  const explicitCc = extractExplicitCcFromQuery(rawQuery);
+  const rawBaseFamily = detectBaseVehicleFamily(rawQuery);
+  const rawCanonical = extractCanonicalModelFamiliesFromText(rawQuery);
+  const hintCanonical = aiModelHint ? extractCanonicalModelFamiliesFromText(aiModelHint) : [];
+
+  // Khusus "vario" tanpa angka CC spesifik maupun kode AHM spesifik -> tampilkan seluruh CC Vario
+  if (
+    rawBaseFamily === 'vario' &&
+    explicitCc === null &&
+    !/\b(karbu|techno|cw|kzr|k60r?|k2v|k59j?|k2s|kvb|k46)\b/i.test(lowerRaw)
+  ) {
+    const meta = VEHICLE_FAMILY_CC_MAP.vario;
+    return {
+      vehicleFamily: 'vario',
+      targetCc: null,
+      isAllCcInFamily: true,
+      allowedModelFamilies: [...meta.allFamilies],
+      targetModel: meta.allFamilies[0],
+      secondaryTargetModels: meta.allFamilies.slice(1),
+      targetModelDisplay: meta.display,
+      targetYear,
+      modelCorrectionNote: null,
+    };
+  }
+
+  // Khusus multi-CC lainnya (PCX / ADV / CBR / Supra tanpa "x"/"gtr"/"fit")
+  if (
+    rawBaseFamily &&
+    explicitCc === null &&
+    VEHICLE_FAMILY_CC_MAP[rawBaseFamily]?.isMultiCc
+  ) {
+    const hasSpecificSubModel =
+      (rawBaseFamily === 'supra' && /\b(x|fit|gtr)\b/i.test(lowerRaw)) ||
+      (rawBaseFamily === 'pcx' && /\b(hybrid|cbu)\b/i.test(lowerRaw)) ||
+      (rawBaseFamily === 'cb' && /\b(verza|streetfire)\b/i.test(lowerRaw));
+
+    if (!hasSpecificSubModel) {
+      const meta = VEHICLE_FAMILY_CC_MAP[rawBaseFamily];
+      return {
+        vehicleFamily: rawBaseFamily,
+        targetCc: null,
+        isAllCcInFamily: true,
+        allowedModelFamilies: [...meta.allFamilies],
+        targetModel: meta.allFamilies[0],
+        secondaryTargetModels: meta.allFamilies.slice(1),
+        targetModelDisplay: meta.display,
+        targetYear,
+        modelCorrectionNote: null,
+      };
+    }
+  }
+
+  // Jika base family + explicitCc cocok di VEHICLE_FAMILY_CC_MAP
+  if (rawBaseFamily && explicitCc !== null && VEHICLE_FAMILY_CC_MAP[rawBaseFamily]) {
+    const meta = VEHICLE_FAMILY_CC_MAP[rawBaseFamily];
+    const mapped = meta.ccToFamilies[explicitCc];
+    if (mapped && mapped.length > 0) {
+      const primary = mapped[0];
+      return {
+        vehicleFamily: rawBaseFamily,
+        targetCc: explicitCc,
+        isAllCcInFamily: false,
+        allowedModelFamilies: [...mapped],
+        targetModel: primary,
+        secondaryTargetModels: mapped.slice(1),
+        targetModelDisplay:
+          CANONICAL_MODEL_DISPLAY_LABELS[primary] || `${meta.display} ${explicitCc}`,
+        targetYear,
+        modelCorrectionNote: null,
+      };
+    }
+  }
+
+  const chosenFamilies = rawCanonical.length > 0 ? rawCanonical : hintCanonical;
+  const targetModel = chosenFamilies[0] || null;
+  const secondaryTargetModels = chosenFamilies.length > 1 ? chosenFamilies.slice(1) : [];
+  const mappedBase = targetModel ? FAMILY_TO_BASE_VEHICLE[targetModel] : undefined;
 
   const targetModelDisplay = targetModel
     ? CANONICAL_MODEL_DISPLAY_LABELS[targetModel] || targetModel.toUpperCase()
     : null;
 
   return {
+    vehicleFamily: rawBaseFamily || mappedBase?.vehicleFamily || null,
+    targetCc: explicitCc ?? mappedBase?.cc ?? null,
+    isAllCcInFamily: false,
+    allowedModelFamilies: targetModel ? [targetModel, ...secondaryTargetModels] : [],
     targetModel,
     secondaryTargetModels,
     targetModelDisplay,

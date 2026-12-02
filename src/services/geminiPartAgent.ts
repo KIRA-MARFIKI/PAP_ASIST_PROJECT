@@ -10,10 +10,6 @@ import {
   SearchResultItem,
   WarehouseStockStatus,
 } from '../types/part';
-import {
-  normalizePartCodeKey,
-  partItemToSearchResult,
-} from './partsRepository';
 
 export class AiSearchError extends Error {
   retryAfterSeconds: number;
@@ -45,6 +41,7 @@ interface EdgeMergedResult {
   statusLabel?: string | null;
   sourceUrl?: string | null;
   compatibleModels?: string | null;
+  compatibleDetails?: Array<{ label: string; years: number[] }>;
   substituteCodes?: string[];
   variantLabel?: 'ABS' | 'CBS' | 'ISS' | 'STD' | 'TOKICO' | 'NISSIN' | null;
   packageLabel?: string | null;
@@ -139,6 +136,7 @@ function mapEdgeResponse(data: EdgeSearchResponse, fallbackQuery: string): Searc
         statusLabel: item.statusLabel ?? null,
         sourceUrl: item.sourceUrl ?? null,
         compatibleModels: item.compatibleModels ?? null,
+        compatibleDetails: Array.isArray(item.compatibleDetails) ? item.compatibleDetails : [],
         substituteCodes: Array.isArray(item.substituteCodes) ? item.substituteCodes : [],
         variantLabel: item.variantLabel ?? null,
         packageLabel: item.packageLabel ?? null,
@@ -236,29 +234,9 @@ async function invokeEdgeSearch(payload: {
 
 export async function searchPartWithText(
   query: string,
-  activeParts: PartItem[] = []
+  _activeParts: PartItem[] = []
 ): Promise<SearchPartResponse> {
   const trimmed = query.trim();
-
-  // Hemat kuota Edge Function bila user memasukkan kode part persis dari data gudang Supabase asli yang sudah memiliki harga
-  const normalizedTrimmedKey = normalizePartCodeKey(trimmed);
-  const exactCodeMatch =
-    normalizedTrimmedKey.length >= 5 && activeParts.length > 0
-      ? activeParts.find(
-          (part) =>
-            normalizePartCodeKey(part.kodePart) === normalizedTrimmedKey &&
-            part.harga !== null
-        )
-      : undefined;
-  if (exactCodeMatch) {
-    return {
-      isHondaPart: true,
-      translatedQuery: exactCodeMatch.namaResmi,
-      source: 'warehouse-direct',
-      results: [partItemToSearchResult(exactCodeMatch)],
-    };
-  }
-
   const edgeData = await invokeEdgeSearch({ query: trimmed });
   return mapEdgeResponse(edgeData, trimmed);
 }
