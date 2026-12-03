@@ -4,6 +4,7 @@ import {
   isStrongPartCodeMatch,
   lookupHondaCengkarengCatalog,
 } from '../_shared/cengkarengCatalog.ts';
+import { callMultiAiBatchJson } from '../_shared/aiOrchestrator.ts';
 
 const MAX_FULL_BATCH_SIZE = 10;
 const MAX_CLASSIFY_ONLY_BATCH_SIZE = 30;
@@ -64,7 +65,7 @@ function jsonResponse(req: Request, body: unknown, status = 200): Response {
 }
 
 async function enrichBatchWithGemini(
-  apiKey: string,
+  _apiKey: string,
   preferredModel: string,
   rows: GeminiInputRow[]
 ): Promise<{
@@ -74,12 +75,18 @@ async function enrichBatchWithGemini(
   rateLimited: boolean;
 }> {
   const resultMap = new Map<string, GeminiBatchItem>();
-  if (!apiKey || rows.length === 0) {
+  if (rows.length === 0) {
     return { items: resultMap, modelUsed: null, failed: false, rateLimited: false };
   }
 
-  const modelChain = Array.from(new Set([preferredModel, ...FALLBACK_FREE_MODELS]));
-  let sawRateLimit = false;
+  const hasAnyAiKey = Boolean(
+    (Deno.env.get('GEMINI_API_KEY') || '').trim() ||
+      (Deno.env.get('GEMINI_API_KEY_2') || '').trim() ||
+      (Deno.env.get('GROQ_API_KEY') || '').trim()
+  );
+  if (!hasAnyAiKey) {
+    return { items: resultMap, modelUsed: null, failed: false, rateLimited: false };
+  }
 
   const inputItems = rows.map((r) => ({
     part_code: r.part_code,
@@ -127,86 +134,47 @@ Balas HANYA JSON valid:
   ]
 }`;
 
-  for (const model of modelChain) {
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-      model
-    )}:generateContent`;
+  const batchRes = await callMultiAiBatchJson({
+    systemPrompt,
+    userPrompt: `Lengkapi batch suku cadang Honda berikut:\n${JSON.stringify(inputItems)}`,
+    preferredGeminiModel: preferredModel,
+  });
 
-    try {
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey,
-        },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: systemPrompt }] },
-          contents: [
-            {
-              role: 'user',
-              parts: [{ text: `Lengkapi batch suku cadang Honda berikut:\n${JSON.stringify(inputItems)}` }],
-            },
-          ],
-          generationConfig: {
-            responseMimeType: 'application/json',
-            temperature: 0.1,
-          },
-        }),
-        signal: AbortSignal.timeout(GEMINI_TIMEOUT_MS),
-      });
-
-      if (res.status === 429) {
-        sawRateLimit = true;
-        continue;
-      }
-      if (res.status === 503 || res.status === 404) {
-        continue;
-      }
-      if (!res.ok) continue;
-
-      const data = await res.json();
-      const rawText =
-        data?.candidates?.[0]?.content?.parts
-          ?.map((p: { text?: string }) => (typeof p?.text === 'string' ? p.text : ''))
-          .join('\n') || '';
-
-      const start = rawText.indexOf('{');
-      const end = rawText.lastIndexOf('}');
-      if (start === -1 || end === -1) continue;
-
-      const parsed = JSON.parse(rawText.slice(start, end + 1));
-      const items = Array.isArray(parsed?.items) ? parsed.items : [];
-      for (const item of items) {
-        if (typeof item?.part_code === 'string') {
-          const cleanCode = item.part_code.trim().toUpperCase();
-          const compactCode = cleanCode.replace(/[^A-Z0-9]/g, '');
-          const parsedItem: GeminiBatchItem = {
-            part_code: cleanCode,
-            official_name:
-              typeof item.official_name === 'string'
-                ? item.official_name.trim().toUpperCase()
-                : undefined,
-            category: item.category === 'fast' || item.category === 'slow' ? item.category : undefined,
-            aliases: Array.isArray(item.aliases)
-              ? item.aliases
-                  .filter((a: unknown): a is string => typeof a === 'string' && a.trim().length >= 2)
-                  .map((a: string) => a.trim().toLowerCase())
-                  .slice(0, 6)
-              : [],
-          };
-          resultMap.set(cleanCode, parsedItem);
-          if (compactCode) {
-            resultMap.set(compactCode, parsedItem);
-          }
+  if (batchRes.parsed) {
+    const items = Array.isArray(batchRes.parsed?.items) ? batchRes.parsed.items : [];
+    for (const item of items) {
+      if (typeof item?.part_code === 'string') {
+        const cleanCode = item.part_code.trim().toUpperCase();
+        const compactCode = cleanCode.replace(/[^A-Z0-9]/g, '');
+        const parsedItem: GeminiBatchItem = {
+          part_code: cleanCode,
+          official_name:
+            typeof item.official_name === 'string'
+              ? item.official_name.trim().toUpperCase()
+              : undefined,
+          category: item.category === 'fast' || item.category === 'slow' ? item.category : undefined,
+          aliases: Array.isArray(item.aliases)
+            ? item.aliases
+                .filter((a: unknown): a is string => typeof a === 'string' && a.trim().length >= 2)
+                .map((a: string) => a.trim().toLowerCase())
+                .slice(0, 6)
+            : [],
+        };
+        resultMap.set(cleanCode, parsedItem);
+        if (compactCode) {
+          resultMap.set(compactCode, parsedItem);
         }
       }
-      return { items: resultMap, modelUsed: model, failed: false, rateLimited: false };
-    } catch {
-      // Coba model fallback berikutnya
     }
+    return {
+      items: resultMap,
+      modelUsed: batchRes.modelUsed,
+      failed: false,
+      rateLimited: false,
+    };
   }
 
-  return { items: resultMap, modelUsed: null, failed: true, rateLimited: sawRateLimit };
+  return { items: resultMap, modelUsed: null, failed: true, rateLimited: batchRes.rateLimited };
 }
 
 Deno.serve(async (req: Request) => {
@@ -303,13 +271,18 @@ Deno.serve(async (req: Request) => {
       return jsonResponse(req, { results: [], modelUsed: null });
     }
 
-    if (!geminiApiKey) {
+    const hasAnyAiSecret = Boolean(
+      geminiApiKey ||
+        (Deno.env.get('GEMINI_API_KEY_2') || '').trim() ||
+        (Deno.env.get('GROQ_API_KEY') || '').trim()
+    );
+    if (!hasAnyAiSecret) {
       return jsonResponse(
         req,
         {
           errorType: 'ai_error',
           retryAfterSeconds: 30,
-          message: 'GEMINI_API_KEY belum diatur di Supabase Secrets.',
+          message: 'Kunci AI (GEMINI_API_KEY / GROQ_API_KEY) belum diatur di Supabase Secrets.',
         },
         503
       );
@@ -384,9 +357,14 @@ Deno.serve(async (req: Request) => {
     });
   }
 
-  // a. 1 panggilan batch Gemini Free Tier untuk seluruh batch sekaligus
+  const hasAnyAiSecret = Boolean(
+    geminiApiKey ||
+      (Deno.env.get('GEMINI_API_KEY_2') || '').trim() ||
+      (Deno.env.get('GROQ_API_KEY') || '').trim()
+  );
+  // a. 1 panggilan batch Multi-AI (Gemini Dual-Key -> Groq Failover) untuk seluruh batch sekaligus
   const aiResult = await enrichBatchWithGemini(geminiApiKey, preferredModel, batch);
-  if (geminiApiKey && aiResult.failed) {
+  if (hasAnyAiSecret && aiResult.failed) {
     return jsonResponse(
       req,
       {

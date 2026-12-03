@@ -247,6 +247,13 @@ export const HONDA_MODEL_CODE_MAP: Record<string, AhmModelCodeMeta> = {
     yearStart: 2020,
     yearEnd: CURRENT_MAX_YEAR,
   },
+  K2FP: {
+    code: 'K2FP',
+    primaryFamily: 'scoopy',
+    compatibleFamilies: ['scoopy'],
+    yearStart: 2024,
+    yearEnd: CURRENT_MAX_YEAR,
+  },
   K0J: {
     code: 'K0J',
     primaryFamily: 'genio',
@@ -521,6 +528,203 @@ export function extractCanonicalModelFamiliesFromText(text: string): string[] {
   return Array.from(new Set(found));
 }
 
+export type GenerationMode = 'latest' | 'oldest' | null;
+
+export interface GenerationRangeMeta {
+  codes: string[];
+  yearStart: number;
+  yearEnd: number;
+  label: string;
+}
+
+export const MODEL_GENERATION_MAP: Record<
+  string,
+  { latest: GenerationRangeMeta; oldest: GenerationRangeMeta }
+> = {
+  beat: {
+    latest: { codes: ['K1AL'], yearStart: 2024, yearEnd: CURRENT_MAX_YEAR, label: 'K1AL, 2024-2026' },
+    oldest: { codes: ['KVY'], yearStart: 2008, yearEnd: 2012, label: 'KVY, 2008-2012' },
+  },
+  'vario 125': {
+    latest: { codes: ['K2V', 'K2VB'], yearStart: 2022, yearEnd: CURRENT_MAX_YEAR, label: 'K2V, 2022-2026' },
+    oldest: { codes: ['KZR'], yearStart: 2012, yearEnd: 2015, label: 'KZR, 2012-2015' },
+  },
+  'vario 150': {
+    latest: { codes: ['K59J'], yearStart: 2018, yearEnd: 2022, label: 'K59J, 2018-2022' },
+    oldest: { codes: ['K59'], yearStart: 2015, yearEnd: 2018, label: 'K59, 2015-2018' },
+  },
+  'vario 160': {
+    latest: { codes: ['K2S', 'K2SM'], yearStart: 2022, yearEnd: CURRENT_MAX_YEAR, label: 'K2S, 2022-2026' },
+    oldest: { codes: ['K2S'], yearStart: 2022, yearEnd: CURRENT_MAX_YEAR, label: 'K2S, 2022-2026' },
+  },
+  'vario 110': {
+    latest: { codes: ['K46'], yearStart: 2014, yearEnd: 2019, label: 'K46, 2014-2019' },
+    oldest: { codes: ['KVB'], yearStart: 2006, yearEnd: 2014, label: 'KVY/KVB, 2006-2014' },
+  },
+  scoopy: {
+    latest: { codes: ['K2FP', 'K2F'], yearStart: 2024, yearEnd: CURRENT_MAX_YEAR, label: 'K2FP/K2F, 2024-2026' },
+    oldest: { codes: ['KYT'], yearStart: 2010, yearEnd: 2013, label: 'KYT, 2010-2013' },
+  },
+  'pcx 160': {
+    latest: { codes: ['K1Z'], yearStart: 2021, yearEnd: CURRENT_MAX_YEAR, label: 'K1Z, 2021-2026' },
+    oldest: { codes: ['K1Z'], yearStart: 2021, yearEnd: CURRENT_MAX_YEAR, label: 'K1Z, 2021-2026' },
+  },
+  'pcx 150': {
+    latest: { codes: ['K97'], yearStart: 2017, yearEnd: 2021, label: 'K97, 2017-2021' },
+    oldest: { codes: ['K36'], yearStart: 2014, yearEnd: 2017, label: 'K36, 2014-2017' },
+  },
+  'adv 160': {
+    latest: { codes: ['K1W'], yearStart: 2022, yearEnd: CURRENT_MAX_YEAR, label: 'K1W, 2022-2026' },
+    oldest: { codes: ['K1W'], yearStart: 2022, yearEnd: CURRENT_MAX_YEAR, label: 'K1W, 2022-2026' },
+  },
+  'adv 150': {
+    latest: { codes: ['K0W'], yearStart: 2019, yearEnd: 2022, label: 'K0W, 2019-2022' },
+    oldest: { codes: ['K0W'], yearStart: 2019, yearEnd: 2022, label: 'K0W, 2019-2022' },
+  },
+  'stylo 160': {
+    latest: { codes: ['K3V'], yearStart: 2024, yearEnd: CURRENT_MAX_YEAR, label: 'K3V, 2024-2026' },
+    oldest: { codes: ['K3V'], yearStart: 2024, yearEnd: CURRENT_MAX_YEAR, label: 'K3V, 2024-2026' },
+  },
+  genio: {
+    latest: { codes: ['K0J'], yearStart: 2022, yearEnd: CURRENT_MAX_YEAR, label: 'K0J, 2022-2026' },
+    oldest: { codes: ['K0J'], yearStart: 2019, yearEnd: 2022, label: 'K0J, 2019-2022' },
+  },
+  'supra x 125': {
+    latest: { codes: ['K41'], yearStart: 2014, yearEnd: CURRENT_MAX_YEAR, label: 'K41, 2014-2026' },
+    oldest: { codes: ['KPH', 'KTM'], yearStart: 2005, yearEnd: 2014, label: 'KPH/KTM, 2005-2014' },
+  },
+  'supra gtr 150': {
+    latest: { codes: ['K56'], yearStart: 2019, yearEnd: CURRENT_MAX_YEAR, label: 'K56F, 2019-2026' },
+    oldest: { codes: ['K56'], yearStart: 2016, yearEnd: 2019, label: 'K56, 2016-2019' },
+  },
+  revo: {
+    latest: { codes: ['K03'], yearStart: 2014, yearEnd: CURRENT_MAX_YEAR, label: 'K03, 2014-2026' },
+    oldest: { codes: ['KWW', 'KWB'], yearStart: 2009, yearEnd: 2014, label: 'KWW, 2009-2014' },
+  },
+  cb150r: {
+    latest: { codes: ['K15', 'K15P'], yearStart: 2021, yearEnd: CURRENT_MAX_YEAR, label: 'K15P, 2021-2026' },
+    oldest: { codes: ['K15'], yearStart: 2012, yearEnd: 2015, label: 'K15, 2012-2015' },
+  },
+  cb150x: {
+    latest: { codes: ['K3B'], yearStart: 2021, yearEnd: CURRENT_MAX_YEAR, label: 'K3B, 2021-2026' },
+    oldest: { codes: ['K3B'], yearStart: 2021, yearEnd: CURRENT_MAX_YEAR, label: 'K3B, 2021-2026' },
+  },
+  cbr150r: {
+    latest: { codes: ['K45', 'K45R'], yearStart: 2021, yearEnd: CURRENT_MAX_YEAR, label: 'K45R, 2021-2026' },
+    oldest: { codes: ['KPP', 'K45A'], yearStart: 2011, yearEnd: 2016, label: 'KPP/K45A, 2011-2016' },
+  },
+  cbr250rr: {
+    latest: { codes: ['K64', 'K64N'], yearStart: 2022, yearEnd: CURRENT_MAX_YEAR, label: 'K64N, 2022-2026' },
+    oldest: { codes: ['K64'], yearStart: 2016, yearEnd: 2020, label: 'K64, 2016-2020' },
+  },
+  crf150l: {
+    latest: { codes: ['K84'], yearStart: 2017, yearEnd: CURRENT_MAX_YEAR, label: 'K84, 2017-2026' },
+    oldest: { codes: ['K84'], yearStart: 2017, yearEnd: CURRENT_MAX_YEAR, label: 'K84, 2017-2026' },
+  },
+  verza: {
+    latest: { codes: ['K02'], yearStart: 2018, yearEnd: CURRENT_MAX_YEAR, label: 'K02, 2018-2026' },
+    oldest: { codes: ['K18'], yearStart: 2013, yearEnd: 2018, label: 'K18, 2013-2018' },
+  },
+  'sonic 150r': {
+    latest: { codes: ['K56'], yearStart: 2015, yearEnd: CURRENT_MAX_YEAR, label: 'K56, 2015-2026' },
+    oldest: { codes: ['K56'], yearStart: 2015, yearEnd: CURRENT_MAX_YEAR, label: 'K56, 2015-2026' },
+  },
+};
+
+export function detectGenerationModeFromQuery(rawQuery: string): GenerationMode {
+  const lower = (rawQuery || '').trim().toLowerCase();
+  if (!lower) return null;
+  if (
+    /\b(terbaru|paling\s*baru|terkini|gen\s*terbaru|keluaran\s*(?:ter)?baru|all\s*new|new)\b/i.test(
+      lower
+    )
+  ) {
+    return 'latest';
+  }
+  if (
+    /\b(lama|old|lawas|karbu|karburator|gen\s*1|generasi\s*1|generasi\s*pertama)\b/i.test(
+      lower
+    )
+  ) {
+    return 'oldest';
+  }
+  return null;
+}
+
+export function resolveGenerationContext(
+  allowedFamilies: string[],
+  generationMode: GenerationMode,
+  targetModelDisplay: string | null
+): {
+  targetGenerationCodes: string[];
+  targetGenerationYears: number[];
+  targetGenerationLabel: string | null;
+} {
+  if (!generationMode || allowedFamilies.length === 0) {
+    return {
+      targetGenerationCodes: [],
+      targetGenerationYears: [],
+      targetGenerationLabel: null,
+    };
+  }
+
+  const matchedMetas: GenerationRangeMeta[] = [];
+  for (const fam of allowedFamilies) {
+    const entry = MODEL_GENERATION_MAP[fam.trim().toLowerCase()];
+    if (entry) {
+      matchedMetas.push(entry[generationMode]);
+    }
+  }
+
+  if (matchedMetas.length === 0) {
+    return {
+      targetGenerationCodes: [],
+      targetGenerationYears: [],
+      targetGenerationLabel: null,
+    };
+  }
+
+  let selectedMetas = matchedMetas;
+  if (allowedFamilies.length > 1) {
+    if (generationMode === 'latest') {
+      const maxEnd = Math.max(...matchedMetas.map((m) => m.yearEnd));
+      selectedMetas = matchedMetas.filter((m) => m.yearEnd >= maxEnd - 1);
+    } else {
+      const minStart = Math.min(...matchedMetas.map((m) => m.yearStart));
+      selectedMetas = matchedMetas.filter((m) => m.yearStart <= minStart + 2);
+    }
+  }
+
+  const codes = Array.from(new Set(selectedMetas.flatMap((m) => m.codes)));
+  const yearsSet = new Set<number>();
+  for (const meta of selectedMetas) {
+    for (let y = meta.yearStart; y <= meta.yearEnd; y += 1) {
+      yearsSet.add(y);
+    }
+  }
+  const years = Array.from(yearsSet).sort((a, b) => a - b);
+
+  const prefixLabel =
+    targetModelDisplay && generationMode === 'latest'
+      ? `${targetModelDisplay} Terbaru`
+      : targetModelDisplay && generationMode === 'oldest'
+        ? `${targetModelDisplay} Lama`
+        : targetModelDisplay || '';
+
+  const targetGenerationLabel =
+    selectedMetas.length === 1 && prefixLabel
+      ? `${prefixLabel} (${selectedMetas[0].label})`
+      : prefixLabel && years.length > 0
+        ? `${prefixLabel} (${years[0]}-${years[years.length - 1]})`
+        : null;
+
+  return {
+    targetGenerationCodes: codes,
+    targetGenerationYears: years,
+    targetGenerationLabel,
+  };
+}
+
 export interface HierarchicalVehicleContext {
   vehicleFamily: string | null;
   targetCc: number | null;
@@ -530,6 +734,10 @@ export interface HierarchicalVehicleContext {
   secondaryTargetModels: string[];
   targetModelDisplay: string | null;
   targetYear: number | null;
+  generationMode: GenerationMode;
+  targetGenerationCodes: string[];
+  targetGenerationYears: number[];
+  targetGenerationLabel: string | null;
   modelCorrectionNote: string | null;
 }
 
@@ -758,7 +966,8 @@ function extractExplicitCcFromQuery(text: string): number | null {
 
 export function extractTargetModelAndYearFromQuery(
   rawQuery: string,
-  aiModelHint?: string | null
+  aiModelHint?: string | null,
+  aiGenerationMode?: GenerationMode
 ): HierarchicalVehicleContext {
   let targetYear: number | null = null;
   const yearMatch =
@@ -771,10 +980,38 @@ export function extractTargetModelAndYearFromQuery(
     }
   }
 
+  const effectiveGenerationMode: GenerationMode =
+    targetYear !== null
+      ? null
+      : (detectGenerationModeFromQuery(rawQuery) ?? aiGenerationMode ?? null);
+
+  const finalizeCtx = (
+    base: Omit<
+      HierarchicalVehicleContext,
+      | 'generationMode'
+      | 'targetGenerationCodes'
+      | 'targetGenerationYears'
+      | 'targetGenerationLabel'
+    >
+  ): HierarchicalVehicleContext => {
+    const genInfo = resolveGenerationContext(
+      base.allowedModelFamilies,
+      effectiveGenerationMode,
+      base.targetModelDisplay
+    );
+    return {
+      ...base,
+      generationMode: effectiveGenerationMode,
+      targetGenerationCodes: genInfo.targetGenerationCodes,
+      targetGenerationYears: genInfo.targetGenerationYears,
+      targetGenerationLabel: genInfo.targetGenerationLabel,
+    };
+  };
+
   // Deteksi tipe/kubikasi motor yang tidak ada di lini resmi Honda Indonesia (mis. "CB 160" / "cb 160cc")
   const lowerRaw = rawQuery.trim().toLowerCase();
   if (/\bcbr?\s*160(?:\s*cc|\s*r|\s*x)?\b/i.test(lowerRaw)) {
-    return {
+    return finalizeCtx({
       vehicleFamily: 'cb',
       targetCc: 150,
       isAllCcInFamily: false,
@@ -785,10 +1022,10 @@ export function extractTargetModelAndYearFromQuery(
       targetYear,
       modelCorrectionNote:
         'Tipe CB 160 tidak tersedia di lini Honda Indonesia. Menampilkan hasil untuk CB150R dan CB150X.',
-    };
+    });
   }
   if (/\bbeat\s*(?:125|150|160)(?:\s*cc)?\b/i.test(lowerRaw)) {
-    return {
+    return finalizeCtx({
       vehicleFamily: 'beat',
       targetCc: 110,
       isAllCcInFamily: false,
@@ -799,10 +1036,10 @@ export function extractTargetModelAndYearFromQuery(
       targetYear,
       modelCorrectionNote:
         'Tipe Honda BeAT di Indonesia hanya tersedia dalam mesin 110cc. Menampilkan hasil untuk Honda BeAT.',
-    };
+    });
   }
   if (/\bscoopy\s*(?:125|150|160)(?:\s*cc)?\b/i.test(lowerRaw)) {
-    return {
+    return finalizeCtx({
       vehicleFamily: 'scoopy',
       targetCc: 110,
       isAllCcInFamily: false,
@@ -813,10 +1050,10 @@ export function extractTargetModelAndYearFromQuery(
       targetYear,
       modelCorrectionNote:
         'Tipe Honda Scoopy di Indonesia hanya tersedia dalam mesin 110cc. Menampilkan hasil untuk Honda Scoopy.',
-    };
+    });
   }
   if (/\bgenio\s*(?:125|150|160)(?:\s*cc)?\b/i.test(lowerRaw)) {
-    return {
+    return finalizeCtx({
       vehicleFamily: 'genio',
       targetCc: 110,
       isAllCcInFamily: false,
@@ -827,10 +1064,10 @@ export function extractTargetModelAndYearFromQuery(
       targetYear,
       modelCorrectionNote:
         'Tipe Honda Genio di Indonesia hanya tersedia dalam mesin 110cc. Menampilkan hasil untuk Honda Genio.',
-    };
+    });
   }
   if (/\bstylo\s*(?:110|125|150)(?:\s*cc)?\b/i.test(lowerRaw)) {
-    return {
+    return finalizeCtx({
       vehicleFamily: 'stylo',
       targetCc: 160,
       isAllCcInFamily: false,
@@ -841,7 +1078,7 @@ export function extractTargetModelAndYearFromQuery(
       targetYear,
       modelCorrectionNote:
         'Tipe Honda Stylo di Indonesia hanya tersedia dalam mesin 160cc. Menampilkan hasil untuk Honda Stylo 160.',
-    };
+    });
   }
 
   // Layer 2 + Layer 3: Deteksi Vehicle Family + Filter CC
@@ -857,7 +1094,7 @@ export function extractTargetModelAndYearFromQuery(
     !/\b(karbu|techno|cw|kzr|k60r?|k2v|k59j?|k2s|kvb|k46)\b/i.test(lowerRaw)
   ) {
     const meta = VEHICLE_FAMILY_CC_MAP.vario;
-    return {
+    return finalizeCtx({
       vehicleFamily: 'vario',
       targetCc: null,
       isAllCcInFamily: true,
@@ -867,7 +1104,7 @@ export function extractTargetModelAndYearFromQuery(
       targetModelDisplay: meta.display,
       targetYear,
       modelCorrectionNote: null,
-    };
+    });
   }
 
   // Khusus multi-CC lainnya (PCX / ADV / CBR / Supra tanpa "x"/"gtr"/"fit")
@@ -883,7 +1120,7 @@ export function extractTargetModelAndYearFromQuery(
 
     if (!hasSpecificSubModel) {
       const meta = VEHICLE_FAMILY_CC_MAP[rawBaseFamily];
-      return {
+      return finalizeCtx({
         vehicleFamily: rawBaseFamily,
         targetCc: null,
         isAllCcInFamily: true,
@@ -893,7 +1130,7 @@ export function extractTargetModelAndYearFromQuery(
         targetModelDisplay: meta.display,
         targetYear,
         modelCorrectionNote: null,
-      };
+      });
     }
   }
 
@@ -903,7 +1140,7 @@ export function extractTargetModelAndYearFromQuery(
     const mapped = meta.ccToFamilies[explicitCc];
     if (mapped && mapped.length > 0) {
       const primary = mapped[0];
-      return {
+      return finalizeCtx({
         vehicleFamily: rawBaseFamily,
         targetCc: explicitCc,
         isAllCcInFamily: false,
@@ -914,7 +1151,7 @@ export function extractTargetModelAndYearFromQuery(
           CANONICAL_MODEL_DISPLAY_LABELS[primary] || `${meta.display} ${explicitCc}`,
         targetYear,
         modelCorrectionNote: null,
-      };
+      });
     }
   }
 
@@ -927,7 +1164,7 @@ export function extractTargetModelAndYearFromQuery(
     ? CANONICAL_MODEL_DISPLAY_LABELS[targetModel] || targetModel.toUpperCase()
     : null;
 
-  return {
+  return finalizeCtx({
     vehicleFamily: rawBaseFamily || mappedBase?.vehicleFamily || null,
     targetCc: explicitCc ?? mappedBase?.cc ?? null,
     isAllCcInFamily: false,
@@ -937,7 +1174,7 @@ export function extractTargetModelAndYearFromQuery(
     targetModelDisplay,
     targetYear,
     modelCorrectionNote: null,
-  };
+  });
 }
 
 export function extractAhmModelCodeFromText(text: string): string | null {
