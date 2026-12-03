@@ -154,6 +154,14 @@ export function ResultCard({ part }: ResultCardProps) {
             </p>
           )}
 
+          {part.fitmentGroup &&
+            part.fitmentGroup !== part.compatibleDetails?.[0]?.label && (
+              <p className="mt-1.5 text-[11px] font-medium text-[#52525B]">
+                Tipe motor:{' '}
+                <span className="font-semibold text-[#27272A]">{part.fitmentGroup}</span>
+              </p>
+            )}
+
           {part.compatibleDetails && part.compatibleDetails.length > 0 ? (
             <div className="mt-1.5 space-y-1">
               {(showAllCompat

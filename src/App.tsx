@@ -118,6 +118,7 @@ export function App() {
   const [results, setResults] = useState<SearchResultItem[]>([]);
   const [searchNote, setSearchNote] = useState('');
   const [correctionNote, setCorrectionNote] = useState('');
+  const [workshopAdvisory, setWorkshopAdvisory] = useState('');
   const [aiNotice, setAiNotice] = useState<AiNoticeState | null>(null);
 
   const [activeCategory, setActiveCategory] = useState<CategoryId | null>(null);
@@ -492,6 +493,7 @@ export function App() {
       setStatus('loading');
       setSearchNote('');
       setCorrectionNote('');
+      setWorkshopAdvisory('');
       setResults([]);
 
       try {
@@ -522,6 +524,7 @@ export function App() {
         setOfficialQueryName(searchResponse.translatedQuery || activeQuery.toUpperCase());
         setSearchNote(searchResponse.visualNotes || '');
         setCorrectionNote(searchResponse.correctionNote || '');
+        setWorkshopAdvisory(searchResponse.workshopAdvisory || '');
 
         if (searchResponse.results.length === 0) {
           setResults([]);
@@ -618,6 +621,8 @@ export function App() {
     triggerDockTransition();
     setOfficialQueryName(part.namaResmi);
     setSearchNote('');
+    setCorrectionNote('');
+    setWorkshopAdvisory('');
     setResults([partItemToSearchResult(part)]);
     setStatus('success');
   };
@@ -641,6 +646,8 @@ export function App() {
       setStatus('loading');
       setOfficialQueryName(getCategoryLabel(category));
       setSearchNote('');
+      setCorrectionNote('');
+      setWorkshopAdvisory('');
       setResults([]);
 
       try {
@@ -690,6 +697,8 @@ export function App() {
     setResults([]);
     setOfficialQueryName('');
     setSearchNote('');
+    setCorrectionNote('');
+    setWorkshopAdvisory('');
     setAiNotice(null);
     setQuery('');
     handleClearImage();
@@ -1150,6 +1159,15 @@ export function App() {
                   >
                     {correctionNote}
                   </div>
+                )}
+
+                {workshopAdvisory && (
+                  <p
+                    role="note"
+                    className="rounded-[8px] border border-[#E4E4E7] bg-[#F4F4F5] px-3 py-1.5 text-xs font-medium text-[#27272A]"
+                  >
+                    {workshopAdvisory}
+                  </p>
                 )}
               </div>
             )}

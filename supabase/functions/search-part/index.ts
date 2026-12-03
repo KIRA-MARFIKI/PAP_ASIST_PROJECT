@@ -30,8 +30,13 @@ import {
 } from '../_shared/hondaModelMap.ts';
 import {
   AiOrchestratorMeta,
+  AiTraceTelemetry,
   MultiAiQueryAnalysis,
   orchestrateSearchQueryAnalysis,
+  reviewCandidatesWithMultiAi,
+  runAiProvidersHealthCheck,
+  sanitizeCleanIndonesianText,
+  Stage3CandidateLine,
 } from '../_shared/aiOrchestrator.ts';
 import {
   assignCatalogDummyRacks,
@@ -42,7 +47,7 @@ import {
 
 const CACHE_TTL_DAYS = 30;
 const CATEGORY_CACHE_TTL_MS = 15 * 60 * 1000;
-const MAX_AI_CALLS_PER_MIN_PER_IP = 15;
+const MAX_AI_CALLS_PER_MIN_PER_IP = 45;
 const IP_WINDOW_MS = 60_000;
 const GEMINI_TIMEOUT_MS = 15_000;
 const FALLBACK_FREE_MODELS = [
@@ -241,6 +246,8 @@ interface SearchPartRequest {
   query?: string;
   imageBase64?: string;
   mimeType?: string;
+  mode?: 'ai_health_check';
+  simulateIncompleteFastDraft?: boolean;
 }
 
 interface CitationItem {
@@ -312,6 +319,7 @@ interface MergedPartResult {
   substituteCodes?: string[];
   variantLabel?: BrakeOrFeatureVariant;
   packageLabel?: string | null;
+  fitmentGroup?: string | null;
 }
 
 interface CatalogIndexRow {
@@ -1141,12 +1149,23 @@ function matchesPartTypeAndPosition(
   }
 
   if (intent.partTypeGroup === 'air_filter') {
+    if (
+      prefix5 === '17225' ||
+      prefix5 === '17253' ||
+      prefix5 === '19105' ||
+      prefix5 === '17236'
+    ) {
+      return false;
+    }
     const isFilter =
       prefix5 === '17210' ||
       prefix5 === '17220' ||
       /\b(FILTER\s*UDARA|SARINGAN\s*UDARA|ELEMENT\s*(?:COMP\s*)?AIR\s*CLEANER)\b/.test(upper);
     if (!isFilter) return false;
-    const isBoxOrCover = /\b(CASE\s*SUB|COVER\s*SUB|DUCT|TUBE|SEAL|BAUT|BOLT)\b/.test(upper);
+    const isBoxOrCover =
+      /\b(CASE\s*SUB|COVER\s*SUB|COVER\s*SARINGAN|PIPA\s*SARINGAN|SELANG\s*PEMBUANGAN|TUTUP\s*SARINGAN|DUCT|TUBE|SEAL|BAUT|BOLT|RADIATOR)\b/.test(
+        upper
+      );
     return !isBoxOrCover;
   }
 
@@ -3493,6 +3512,747 @@ async function executeModelLockedVerifiedPipeline(params: {
   };
 }
 
+async function executeThreeStageAhassPipeline(params: {
+  supabase: SupabaseClient;
+  rawQuery: string;
+  officialName: string;
+  intent: DeterministicPartIntent;
+  targetModel: string | null;
+  secondaryTargetModels?: string[];
+  targetModelDisplay: string | null;
+  targetYear: number | null;
+  targetVariant: BrakeOrFeatureVariant;
+  sideHint: SideHint;
+  analysis: MultiAiQueryAnalysis;
+  vehicleFamily: string | null;
+  generationMode: GenerationMode;
+  targetGenerationCodes: string[];
+  targetGenerationYears: number[];
+  simulateIncompleteFastDraft?: boolean;
+}): Promise<{
+  results: MergedPartResult[];
+  workshopAdvisory: string | null;
+  catalogTier: CengkarengLookupResult['tierUsed'] | 'jina-markdown' | null;
+  sourceUrl: string | null;
+  citations: CitationItem[];
+  emptyMessage: string | null;
+  stage3Winner: string | null;
+  stage3Refined: boolean;
+  stage3Refiner: string | null;
+}> {
+  const {
+    supabase,
+    rawQuery,
+    officialName,
+    intent,
+    targetModel,
+    secondaryTargetModels = [],
+    targetModelDisplay,
+    targetYear,
+    targetVariant,
+    sideHint,
+    analysis,
+    vehicleFamily,
+    generationMode,
+    targetGenerationCodes,
+    targetGenerationYears,
+    simulateIncompleteFastDraft = false,
+  } = params;
+
+  const allTargetModels = targetModel
+    ? Array.from(new Set([targetModel, ...secondaryTargetModels]))
+    : [];
+  const selectedCategories = analysis.selected_categories ?? [];
+  const excludeCategories = analysis.exclude_categories ?? [];
+  const excludedSet = new Set(excludeCategories.map((c) => c.trim().toLowerCase()).filter(Boolean));
+  const expectedCodes = Array.from(
+    new Set(
+      [...(analysis.expected_ahm_codes ?? []), ...(analysis.guessed_part_codes ?? [])]
+        .map(normalizePartCode)
+        .filter((c) => c.length >= 6)
+    )
+  );
+  const channelACodeSet = new Set<string>(expectedCodes);
+  const allPrefixes = Array.from(
+    new Set(
+      [...(analysis.part_code_prefixes ?? []), ...(intent.warehouseCodePrefixes ?? [])]
+        .map(normalizePartCode)
+        .filter((p) => p.length >= 4 && p.length <= 6)
+    )
+  );
+
+  // Stage 2: 4-Channel High-Recall Pool (Channel A Expected AHM, Channel B Categories/Prefixes, Channel C Substitutions, Channel D Warehouse)
+  const catalogByNormCode = new Map<string, CengkarengCandidate>();
+  const warehouseByNormCode = new Map<string, WarehouseRow>();
+
+  const registerCatalogRow = (row: CatalogIndexRow) => {
+    const norm = normalizePartCode(row.part_code);
+    if (norm.length < 5) return;
+    const catLower = (row.category_name || '').trim().toLowerCase();
+    if (!channelACodeSet.has(norm) && catLower && excludedSet.has(catLower)) return;
+    if (!catalogByNormCode.has(norm)) {
+      catalogByNormCode.set(norm, mapCatalogIndexRowToCandidate(row));
+    }
+  };
+
+  // Channel A & B & D parallel recall
+  const cleanFam = (vehicleFamily || analysis.vehicle_family || '').trim().toLowerCase();
+  const applyFamFilter = cleanFam.length >= 3 && cleanFam !== 'cb';
+
+  const channelAPromises =
+    expectedCodes.length > 0
+      ? [
+          Promise.resolve(
+            supabase.from('honda_catalog_index').select('*').in('part_code', expectedCodes)
+          ),
+          Promise.resolve(
+            supabase.from('warehouse_parts').select('*').in('part_code', expectedCodes)
+          ),
+        ]
+      : [Promise.resolve({ data: [] }), Promise.resolve({ data: [] })];
+
+  const channelBCatPromise =
+    selectedCategories.length > 0
+      ? (() => {
+          let q = supabase
+            .from('honda_catalog_index')
+            .select('*')
+            .in('category_name', selectedCategories);
+          if (applyFamFilter) {
+            q = q.ilike('search_text', `%${escapeIlikePattern(cleanFam)}%`);
+          }
+          return Promise.resolve(q.limit(35));
+        })()
+      : Promise.resolve({ data: [] });
+
+  const channelBPrefixPromise =
+    allPrefixes.length > 0
+      ? Promise.resolve(
+          supabase
+            .from('honda_catalog_index')
+            .select('*')
+            .or(allPrefixes.map((p) => `part_code.ilike.${p}%`).join(','))
+            .limit(35)
+        )
+      : Promise.resolve({ data: [] });
+
+  const channelDPrefixPromise =
+    allPrefixes.length > 0
+      ? Promise.resolve(
+          supabase
+            .from('warehouse_parts')
+            .select('*')
+            .or(allPrefixes.map((p) => `part_code.ilike.${p}%`).join(','))
+            .limit(45)
+        )
+      : Promise.resolve({ data: [] });
+
+  const [
+    [chanACatRes, chanAWhRes],
+    chanBCatRes,
+    chanBPrefRes,
+    chanDPrefRes,
+  ] = await Promise.all([
+    Promise.all(channelAPromises),
+    channelBCatPromise,
+    channelBPrefixPromise,
+    channelDPrefixPromise,
+  ]);
+
+  for (const row of ((chanACatRes as { data?: CatalogIndexRow[] | null })?.data ?? [])) {
+    registerCatalogRow(row);
+  }
+  for (const row of ((chanAWhRes as { data?: WarehouseRow[] | null })?.data ?? [])) {
+    warehouseByNormCode.set(normalizePartCode(row.part_code), row);
+  }
+
+  let chanBCatRows = ((chanBCatRes as { data?: CatalogIndexRow[] | null })?.data ?? []);
+  if (chanBCatRows.length === 0 && selectedCategories.length > 0 && applyFamFilter) {
+    const { data: broaderCat } = await supabase
+      .from('honda_catalog_index')
+      .select('*')
+      .in('category_name', selectedCategories)
+      .limit(35);
+    chanBCatRows = (broaderCat as CatalogIndexRow[]) ?? [];
+  }
+  for (const row of chanBCatRows) {
+    registerCatalogRow(row);
+  }
+  for (const row of ((chanBPrefRes as { data?: CatalogIndexRow[] | null })?.data ?? [])) {
+    registerCatalogRow(row);
+  }
+  for (const row of ((chanDPrefRes as { data?: WarehouseRow[] | null })?.data ?? [])) {
+    const norm = normalizePartCode(row.part_code);
+    if (norm.length >= 5 && !warehouseByNormCode.has(norm)) {
+      warehouseByNormCode.set(norm, row);
+    }
+  }
+
+  // Fallback pencarian family terms jika Channel A+B belum menemukan kandidat
+  if (catalogByNormCode.size === 0) {
+    const fallbackCands = await queryLocalCatalogIndex(
+      supabase,
+      intent,
+      officialName,
+      targetVariant,
+      selectedCategories,
+      excludeCategories,
+      vehicleFamily
+    );
+    for (const c of fallbackCands) {
+      const code = normalizePartCode(c.partCodes[0] || '');
+      if (code.length >= 5 && !catalogByNormCode.has(code)) {
+        catalogByNormCode.set(code, c);
+      }
+    }
+  }
+
+  // Filter tipe part dasar & posisi (pertahankan Channel A agar common parts lintas model selalu masuk Stage 3)
+  const typeFilteredEntries: Array<{ code: string; cand: CengkarengCandidate }> = [];
+  for (const [code, c] of catalogByNormCode.entries()) {
+    const isChanA = channelACodeSet.has(code);
+    if (
+      !isChanA &&
+      !matchesPartTypeAndPosition(
+        c.title,
+        c.partCodes[0] || code,
+        intent,
+        officialName,
+        sideHint,
+        c.categoryName,
+        selectedCategories,
+        excludeCategories,
+        rawQuery
+      )
+    ) {
+      continue;
+    }
+    typeFilteredEntries.push({ code, cand: c });
+  }
+
+  // Channel C: Two-Way Substitutions (forward substitute_codes + reverse overlaps)
+  const seedCodes = typeFilteredEntries.map((e) => e.code);
+  const forwardSubSet = new Set<string>();
+  const substitutesByCode = new Map<string, string[]>();
+
+  for (const { code, cand } of typeFilteredEntries) {
+    const subs = (cand.substituteCodes ?? []).map(normalizePartCode).filter((s) => s.length >= 6);
+    if (subs.length > 0) {
+      substitutesByCode.set(code, Array.from(new Set([...(substitutesByCode.get(code) ?? []), ...subs])));
+      for (const s of subs) {
+        forwardSubSet.add(s);
+        substitutesByCode.set(s, Array.from(new Set([...(substitutesByCode.get(s) ?? []), code])));
+      }
+    }
+  }
+
+  const missingSubs = Array.from(forwardSubSet).filter((s) => !catalogByNormCode.has(s));
+  const [forwardCatRes, reverseCatRes] = await Promise.all([
+    missingSubs.length > 0
+      ? supabase.from('honda_catalog_index').select('*').in('part_code', missingSubs)
+      : Promise.resolve({ data: [] }),
+    seedCodes.length > 0
+      ? supabase
+          .from('honda_catalog_index')
+          .select('*')
+          .overlaps('substitute_codes', seedCodes.slice(0, 40))
+          .limit(30)
+      : Promise.resolve({ data: [] }),
+  ]);
+
+  for (const row of ((forwardCatRes as { data?: CatalogIndexRow[] | null })?.data ?? [])) {
+    registerCatalogRow(row);
+    const norm = normalizePartCode(row.part_code);
+    const cand = catalogByNormCode.get(norm);
+    if (
+      cand &&
+      !typeFilteredEntries.some((e) => e.code === norm) &&
+      matchesPartTypeAndPosition(
+        cand.title,
+        norm,
+        intent,
+        officialName,
+        sideHint,
+        cand.categoryName,
+        selectedCategories,
+        excludeCategories,
+        rawQuery
+      )
+    ) {
+      typeFilteredEntries.push({ code: norm, cand });
+    }
+  }
+
+  for (const row of ((reverseCatRes as { data?: CatalogIndexRow[] | null })?.data ?? [])) {
+    const revCode = normalizePartCode(row.part_code);
+    if (!revCode) continue;
+    registerCatalogRow(row);
+    const cand = catalogByNormCode.get(revCode);
+    if (!cand) continue;
+    for (const orig of (row.substitute_codes ?? []).map(normalizePartCode)) {
+      if (catalogByNormCode.has(orig)) {
+        substitutesByCode.set(orig, Array.from(new Set([...(substitutesByCode.get(orig) ?? []), revCode])));
+        substitutesByCode.set(revCode, Array.from(new Set([...(substitutesByCode.get(revCode) ?? []), orig])));
+      }
+    }
+    if (
+      !typeFilteredEntries.some((e) => e.code === revCode) &&
+      matchesPartTypeAndPosition(
+        cand.title,
+        revCode,
+        intent,
+        officialName,
+        sideHint,
+        cand.categoryName,
+        selectedCategories,
+        excludeCategories,
+        rawQuery
+      )
+    ) {
+      typeFilteredEntries.push({ code: revCode, cand });
+    }
+  }
+
+  // Channel D completion: pastikan semua kode pool + substitusi + HGB5GR dicek di warehouse_parts & index
+  const allPoolCodes = Array.from(
+    new Set([...typeFilteredEntries.map((e) => e.code), ...substitutesByCode.keys()])
+  );
+  const missingWhCodes = allPoolCodes.filter((c) => !warehouseByNormCode.has(c));
+  const extraWhCatalogCodes = Array.from(warehouseByNormCode.keys()).filter(
+    (c) => !catalogByNormCode.has(c)
+  );
+
+  const [byCodeWh, bySubWh, hgbWh, whIndexRows] = await Promise.all([
+    missingWhCodes.length > 0
+      ? supabase.from('warehouse_parts').select('*').in('part_code', missingWhCodes.slice(0, 80))
+      : Promise.resolve({ data: [] }),
+    allPoolCodes.length > 0
+      ? supabase.from('warehouse_parts').select('*').in('substituted_by', allPoolCodes.slice(0, 80))
+      : Promise.resolve({ data: [] }),
+    intent.partTypeGroup === 'master_cylinder'
+      ? supabase.from('warehouse_parts').select('*').eq('part_code', 'HGB5GR').limit(1)
+      : Promise.resolve({ data: [] }),
+    extraWhCatalogCodes.length > 0
+      ? supabase.from('honda_catalog_index').select('*').in('part_code', extraWhCatalogCodes.slice(0, 60))
+      : Promise.resolve({ data: [] }),
+  ]);
+
+  for (const row of ((byCodeWh as { data?: WarehouseRow[] | null })?.data ?? [])) {
+    warehouseByNormCode.set(normalizePartCode(row.part_code), row);
+  }
+  for (const row of ((bySubWh as { data?: WarehouseRow[] | null })?.data ?? [])) {
+    const norm = normalizePartCode(row.part_code);
+    warehouseByNormCode.set(norm, row);
+    if (row.substituted_by) {
+      const subNorm = normalizePartCode(row.substituted_by);
+      substitutesByCode.set(norm, Array.from(new Set([...(substitutesByCode.get(norm) ?? []), subNorm])));
+      substitutesByCode.set(subNorm, Array.from(new Set([...(substitutesByCode.get(subNorm) ?? []), norm])));
+    }
+  }
+  for (const row of ((hgbWh as { data?: WarehouseRow[] | null })?.data ?? [])) {
+    warehouseByNormCode.set(normalizePartCode(row.part_code), row);
+  }
+  for (const row of ((whIndexRows as { data?: CatalogIndexRow[] | null })?.data ?? [])) {
+    registerCatalogRow(row);
+    const norm = normalizePartCode(row.part_code);
+    const cand = catalogByNormCode.get(norm);
+    if (
+      cand &&
+      !typeFilteredEntries.some((e) => e.code === norm) &&
+      matchesPartTypeAndPosition(
+        cand.title,
+        norm,
+        intent,
+        officialName,
+        sideHint,
+        cand.categoryName,
+        selectedCategories,
+        excludeCategories,
+        rawQuery
+      )
+    ) {
+      typeFilteredEntries.push({ code: norm, cand });
+    }
+  }
+
+  // Tambahkan warehouse row yang belum masuk typeFilteredEntries bila cocok tipe part/posisi (atau Channel A)
+  for (const [normCode, row] of warehouseByNormCode.entries()) {
+    if (normCode === 'HGB5GR') continue;
+    if (typeFilteredEntries.some((e) => e.code === normCode)) continue;
+    const matchedCand =
+      catalogByNormCode.get(normCode) ||
+      (row.substituted_by ? catalogByNormCode.get(normalizePartCode(row.substituted_by)) : undefined);
+    const isChanA = channelACodeSet.has(normCode);
+    if (
+      !isChanA &&
+      !matchesPartTypeAndPosition(
+        matchedCand?.title || row.official_name,
+        row.part_code,
+        intent,
+        officialName,
+        sideHint,
+        matchedCand?.categoryName,
+        selectedCategories,
+        excludeCategories,
+        rawQuery
+      )
+    ) {
+      continue;
+    }
+    const synthCand: CengkarengCandidate = matchedCand
+      ? { ...matchedCand, partCodes: [row.part_code_display || formatHondaHyphenCode(normCode)] }
+      : {
+          title: row.official_name,
+          officialName: row.official_name,
+          categoryName: null,
+          partCodes: [row.part_code_display || formatHondaHyphenCode(normCode)],
+          url: row.catalog_url || buildCatalogSearchUrl(normCode),
+          photoUrl: row.photo_url || null,
+          priceIdr: row.price !== null ? Number(row.price) : null,
+          compatibleModels: [],
+          substituteCodes: row.substituted_by ? [row.substituted_by] : [],
+        };
+    typeFilteredEntries.push({ code: normCode, cand: synthCand });
+  }
+
+  // Filter pra-Stage-3 yang aman: JANGAN drop common parts Channel A hanya karena kode tengah lintas model!
+  interface Stage2EnrichedCandidate {
+    code: string;
+    cand: CengkarengCandidate;
+    warehouseRow: WarehouseRow | null;
+    mergedModels: HondaCompatibleModel[];
+    genClass: CandidateGenerationClass;
+    variantLabel: BrakeOrFeatureVariant;
+    compatSummary: string | null;
+    compatDetails: CompatibleDetailItem[];
+  }
+
+  const preFilteredStage2: Stage2EnrichedCandidate[] = [];
+  for (const { code, cand } of typeFilteredEntries) {
+    const whRow = warehouseByNormCode.get(code) ?? null;
+    const isChanA = channelACodeSet.has(code);
+    const modelsFromTitle = parseHondaCompatibilityList('', cand.title, code);
+    const modelsFromRow = (cand.compatibleModels ?? []).filter((m) => m.source === 'catalog_list');
+    const mergedModels =
+      modelsFromTitle.length > 0 ? [...modelsFromRow, ...modelsFromTitle] : (cand.compatibleModels ?? []);
+
+    let modelMatched = allTargetModels.length === 0 || isChanA;
+    let matchedFam = allTargetModels[0] ?? '';
+
+    if (allTargetModels.length > 0) {
+      for (const fam of allTargetModels) {
+        if (mergedModels.length > 0 && doesCompatibilityMatch(mergedModels, fam, targetYear)) {
+          modelMatched = true;
+          matchedFam = fam;
+          break;
+        }
+        if (mergedModels.length === 0) {
+          const codeEval = evaluatePartCodeVsTargetModel(code, fam, targetYear);
+          if (codeEval === 'direct_match') {
+            modelMatched = true;
+            matchedFam = fam;
+            break;
+          }
+        }
+      }
+    }
+
+    if (!modelMatched) continue;
+
+    // Bila user kunci tahun (mis. busi beat 2010 atau busi beat 2022) & item adalah common part tanpa daftar tahun eksplisit, biarkan Stage 3 mereview,
+    // KECUALI bila generasi relatif (terbaru/lama) terdeteksi & model memiliki kode generasi
+    let genClass: CandidateGenerationClass = 'exact_gen';
+    if (generationMode !== null && targetYear === null && matchedFam && mergedModels.length > 0) {
+      genClass = classifyCandidateGeneration(
+        mergedModels,
+        code,
+        matchedFam,
+        generationMode,
+        targetGenerationCodes,
+        targetGenerationYears
+      );
+      if (genClass === 'older_or_mismatch' && !isChanA) {
+        continue;
+      }
+    }
+
+    if (
+      !candidateMatchesTargetVariant(
+        {
+          title: cand.title,
+          variantTags: cand.variantTags,
+          variantNotes: cand.variantNotes,
+          partCode: code,
+        },
+        matchedFam || null,
+        targetVariant
+      )
+    ) {
+      continue;
+    }
+
+    const vLabel = getVariantLabelForModel(
+      {
+        title: cand.title,
+        variantTags: cand.variantTags,
+        variantNotes: cand.variantNotes,
+        partCode: code,
+      },
+      matchedFam || null,
+      targetVariant
+    );
+
+    cand.compatibleModels = mergedModels;
+    const compatSummary = formatCompatibilitySummary(
+      mergedModels,
+      allTargetModels.length > 0 ? allTargetModels : null,
+      targetYear
+    );
+    const compatDetails = buildStructuredCompatibilityDetails(
+      mergedModels,
+      allTargetModels.length > 0 ? allTargetModels : null,
+      targetYear
+    );
+
+    preFilteredStage2.push({
+      code,
+      cand,
+      warehouseRow: whRow,
+      mergedModels,
+      genClass,
+      variantLabel: vLabel,
+      compatSummary,
+      compatDetails,
+    });
+  }
+
+  // Pass 2 Generasi Terbaru: eksklusi casing/unit lama saat unit generasi terbaru tersedia
+  if (generationMode === 'latest' && targetYear === null) {
+    const exactCats = new Set<string>();
+    const exactPref5 = new Set<string>();
+    for (const item of preFilteredStage2) {
+      if (item.genClass === 'exact_gen') {
+        if (item.cand.categoryName) exactCats.add(item.cand.categoryName.trim().toLowerCase());
+        if (item.code.length >= 5) exactPref5.add(item.code.slice(0, 5));
+      }
+    }
+    for (let i = preFilteredStage2.length - 1; i >= 0; i -= 1) {
+      const item = preFilteredStage2[i];
+      if (item.genClass === 'recent_specific' || item.genClass === 'older_or_mismatch') {
+        const p5 = item.code.slice(0, 5);
+        const catL = (item.cand.categoryName || '').trim().toLowerCase();
+        if (
+          item.genClass === 'older_or_mismatch' ||
+          (p5.length === 5 && exactPref5.has(p5)) ||
+          (catL && exactCats.has(catL))
+        ) {
+          preFilteredStage2.splice(i, 1);
+        }
+      }
+    }
+  }
+
+  // Urutkan pool Stage 2 & batasi hingga 45 kandidat unik untuk Stage 3 Reviewer
+  preFilteredStage2.sort((a, b) => {
+    const rankA = computeCategoryAndComponentRank(
+      a.cand.categoryName,
+      a.code,
+      a.cand.title,
+      selectedCategories
+    );
+    const rankB = computeCategoryAndComponentRank(
+      b.cand.categoryName,
+      b.code,
+      b.cand.title,
+      selectedCategories
+    );
+    if (rankA !== rankB) return rankA - rankB;
+    const chanA = channelACodeSet.has(a.code) ? 0 : 1;
+    const chanB = channelACodeSet.has(b.code) ? 0 : 1;
+    if (chanA !== chanB) return chanA - chanB;
+    const whA = a.warehouseRow ? 0 : 1;
+    const whB = b.warehouseRow ? 0 : 1;
+    if (whA !== whB) return whA - whB;
+    return (b.warehouseRow?.stock ?? 0) - (a.warehouseRow?.stock ?? 0);
+  });
+
+  const cappedPool = preFilteredStage2.slice(0, 45);
+  const poolByCode = new Map<string, Stage2EnrichedCandidate>();
+  for (const item of cappedPool) {
+    poolByCode.set(item.code, item);
+  }
+
+  // Stage 3: AI Candidate Reviewer & Completeness Critic
+  const stage3Lines: Stage3CandidateLine[] = cappedPool.map((item) => ({
+    partCode: item.code,
+    officialName: cleanOfficialNameTypos(
+      item.warehouseRow?.official_name || item.cand.officialName || item.cand.title
+    ),
+    title: item.cand.title || item.warehouseRow?.official_name || item.code,
+    category: item.cand.categoryName || '-',
+    compatibleSummary: item.compatSummary || '-',
+    substitutes: substitutesByCode.get(item.code) ?? [],
+    inWarehouse: Boolean(item.warehouseRow),
+    stock:
+      item.warehouseRow?.stock_known && item.warehouseRow.stock !== null
+        ? Number(item.warehouseRow.stock)
+        : 0,
+  }));
+
+  const stage3Out = await reviewCandidatesWithMultiAi({
+    rawQuery,
+    targetModelDisplay,
+    targetYear,
+    generationMode,
+    targetVariant,
+    requiredPlatforms: analysis.required_platforms ?? [],
+    selectedCategories,
+    candidates: stage3Lines,
+    simulateIncompleteFastDraft,
+  });
+
+  const curatedSequence =
+    stage3Out.kept.length > 0
+      ? stage3Out.kept
+      : cappedPool.slice(0, 20).map((item) => ({
+          partCode: item.code,
+          fitmentGroup: null,
+          reason: null,
+        }));
+
+  // Rakitan hasil akhir: hanya gunakan item terverifikasi dari pool Stage 2 & perkaya baris gudang
+  const keptWarehouseRows: WarehouseRow[] = [];
+  const keptCatalogCandidates: CengkarengCandidate[] = [];
+  const compatSummaryByCode = new Map<string, string | null>();
+  const compatDetailsByCode = new Map<string, CompatibleDetailItem[]>();
+  const variantLabelByCode = new Map<string, BrakeOrFeatureVariant>();
+  const fitmentGroupByCode = new Map<string, string>();
+  const rankPositionByCode = new Map<string, number>();
+
+  curatedSequence.forEach((rev, idx) => {
+    const item = poolByCode.get(normalizePartCode(rev.partCode));
+    if (!item) return;
+    rankPositionByCode.set(item.code, idx);
+    if (rev.fitmentGroup) {
+      fitmentGroupByCode.set(item.code, rev.fitmentGroup);
+    }
+    compatSummaryByCode.set(item.code, item.compatSummary);
+    compatDetailsByCode.set(item.code, item.compatDetails);
+    if (item.variantLabel) {
+      variantLabelByCode.set(item.code, item.variantLabel);
+    }
+
+    if (item.warehouseRow) {
+      const nextRow: WarehouseRow = { ...item.warehouseRow };
+      if ((nextRow.price === null || nextRow.price <= 0) && item.cand.priceIdr !== null) {
+        nextRow.price = item.cand.priceIdr;
+        nextRow.price_source = 'cengkareng';
+      }
+      if (!nextRow.photo_url && item.cand.photoUrl) {
+        nextRow.photo_url = item.cand.photoUrl;
+      }
+      if (!nextRow.catalog_url && item.cand.url) {
+        nextRow.catalog_url = item.cand.url;
+      }
+      keptWarehouseRows.push(nextRow);
+    } else {
+      keptCatalogCandidates.push(item.cand);
+    }
+  });
+
+  // Pelengkap master rem HGB5GR diletakkan paling bawah bila tersedia di gudang
+  const hgbRow = warehouseByNormCode.get('HGB5GR');
+  if (intent.partTypeGroup === 'master_cylinder' && hgbRow && !rankPositionByCode.has('HGB5GR')) {
+    keptWarehouseRows.push(hgbRow);
+  }
+
+  const fallbackSearchUrl = buildCatalogSearchUrl(
+    analysis.search_keywords[0] || rawQuery || officialName
+  );
+  const [warehouseResults, catalogOnlyResults] = await Promise.all([
+    keptWarehouseRows.length > 0
+      ? mapWarehouseRowsToResults(
+          supabase,
+          keptWarehouseRows,
+          null,
+          fallbackSearchUrl,
+          rawQuery,
+          compatSummaryByCode,
+          substitutesByCode,
+          variantLabelByCode,
+          intent.partTypeGroup,
+          compatDetailsByCode
+        )
+      : Promise.resolve([]),
+    keptCatalogCandidates.length > 0
+      ? mapCatalogCandidatesToResults(
+          supabase,
+          keptCatalogCandidates,
+          keptCatalogCandidates.map((c) => c.partCodes[0] || '-'),
+          officialName,
+          null,
+          fallbackSearchUrl,
+          rawQuery,
+          allTargetModels.length > 0 ? allTargetModels : null,
+          targetYear,
+          30,
+          intent.partTypeGroup,
+          targetVariant
+        )
+      : Promise.resolve([]),
+  ]);
+
+  const combinedUnsorted = [...warehouseResults, ...catalogOnlyResults].map((r) => {
+    const norm = normalizePartCode(r.partCode);
+    const fg = fitmentGroupByCode.get(norm) ?? null;
+    return fg ? { ...r, fitmentGroup: fg } : r;
+  });
+
+  combinedUnsorted.sort((a, b) => {
+    const codeA = normalizePartCode(a.partCode);
+    const codeB = normalizePartCode(b.partCode);
+    if (codeA === 'HGB5GR') return 1;
+    if (codeB === 'HGB5GR') return -1;
+    const posA = rankPositionByCode.get(codeA) ?? 999;
+    const posB = rankPositionByCode.get(codeB) ?? 999;
+    return posA - posB;
+  });
+
+  const combinedResults = combinedUnsorted.slice(0, 30);
+  const citations: CitationItem[] = cappedPool
+    .map((x) => x.cand)
+    .filter((c) => c.url)
+    .slice(0, 10)
+    .map((c) => ({ title: c.title, url: c.url }));
+  const sourceUrl = combinedResults.find((r) => r.sourceUrl)?.sourceUrl || fallbackSearchUrl;
+  const emptyMessage =
+    combinedResults.length === 0
+      ? `Tidak ditemukan part yang cocok khusus untuk ${targetModelDisplay || rawQuery}${
+          targetVariant ? ` ${targetVariant}` : ''
+        }${targetYear ? ` tahun ${targetYear}` : ''}.`
+      : null;
+
+  const workshopAdvisory = sanitizeCleanIndonesianText(
+    stage3Out.workshopAdvisory ?? analysis.workshop_advisory
+  );
+
+  return {
+    results: combinedResults,
+    workshopAdvisory,
+    catalogTier: null,
+    sourceUrl,
+    citations,
+    emptyMessage,
+    stage3Winner: stage3Out.winnerProvider
+      ? `${stage3Out.winnerProvider}${stage3Out.winnerModel ? ` (${stage3Out.winnerModel})` : ''}`
+      : null,
+    stage3Refined: stage3Out.refined,
+    stage3Refiner: stage3Out.refinerProvider
+      ? `${stage3Out.refinerProvider}${stage3Out.refinerModel ? ` (${stage3Out.refinerModel})` : ''}`
+      : null,
+  };
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: getCorsHeaders(req) });
@@ -3502,6 +4262,7 @@ Deno.serve(async (req: Request) => {
     return jsonResponse(req, { error: 'Metode tidak didukung. Gunakan permintaan POST.' }, 405);
   }
 
+  const requestStartedAt = Date.now();
   const geminiApiKey = (Deno.env.get('GEMINI_API_KEY') || '').trim();
   const preferredModel = (Deno.env.get('GEMINI_MODEL') || 'gemini-2.5-flash-lite').trim();
   const supabaseUrl = (Deno.env.get('SUPABASE_URL') || '').trim();
@@ -3526,10 +4287,17 @@ Deno.serve(async (req: Request) => {
     return jsonResponse(req, { error: 'Format body JSON tidak valid.' }, 400);
   }
 
+  // Audit 1: Health check aman untuk seluruh secret AI yang terpasang (tanpa membocorkan raw key)
+  if (body.mode === 'ai_health_check') {
+    const providers = await runAiProvidersHealthCheck();
+    return jsonResponse(req, { ok: true, providers });
+  }
+
   const rawQuery = typeof body.query === 'string' ? body.query.trim() : '';
   const rawImage = typeof body.imageBase64 === 'string' ? stripDataUriPrefix(body.imageBase64) : '';
   const mimeType =
     typeof body.mimeType === 'string' && body.mimeType.trim() ? body.mimeType.trim() : 'image/jpeg';
+  const simulateIncompleteFastDraft = body.simulateIncompleteFastDraft === true;
 
   if (!rawQuery && !rawImage) {
     return jsonResponse(
@@ -3562,11 +4330,17 @@ Deno.serve(async (req: Request) => {
     const initialModelExtraction = extractTargetModelAndYearFromQuery(rawQuery);
     const targetVariant = extractTargetVariantFromQuery(rawQuery);
     let sideHint: SideHint = inferSideHintFromQuery(rawQuery);
+    const hasAnyAiSecret = Boolean(
+      geminiApiKey ||
+        (Deno.env.get('GEMINI_API_KEY_2') || '').trim() ||
+        (Deno.env.get('GROQ_API_KEY') || '').trim()
+    );
 
     // 1. Jika pengguna memasukkan kode part persis (>= 8 karakter) tanpa model filter, cek langsung di gudang + katalog indeks lokal
     if (
       normalizedQuery &&
       !rawImage &&
+      !simulateIncompleteFastDraft &&
       normalizedQueryCode.length >= 8 &&
       initialModelExtraction.targetModel === null
     ) {
@@ -3750,8 +4524,9 @@ Deno.serve(async (req: Request) => {
       }
     }
 
-    // 2. Jika targetModel sudah terdeteksi dan jenis part sudah dikenali secara deterministik (tanpa gambar), jalankan Verified Model-Locked Pipeline
+    // 2. Fallback cepat deterministik HANYA bila tidak ada satupun kunci AI terpasang
     if (
+      !hasAnyAiSecret &&
       !rawImage &&
       initialModelExtraction.targetModel &&
       initialModelExtraction.targetModelDisplay &&
@@ -3811,8 +4586,9 @@ Deno.serve(async (req: Request) => {
       });
     }
 
-    // 3. Jika kueri kategori part umum tanpa model (mis. "kampas ganda", "kampas rem tokico", "ban depan", "vanbelt"), gabungkan seluruh stok gudang + katalog Honda Cengkareng (hingga 30 hasil)
+    // 3. Fallback cepat kategori umum tanpa model HANYA bila tidak ada satupun kunci AI terpasang
     if (
+      !hasAnyAiSecret &&
       !rawImage &&
       initialModelExtraction.targetModel === null &&
       deterministicIntent.officialName
@@ -3860,8 +4636,15 @@ Deno.serve(async (req: Request) => {
       });
     }
 
-    // Stage 0a: Zero-Quota Direct Warehouse Lookup untuk kueri non-deterministik tanpa model
-    if (normalizedQuery && !rawImage && initialModelExtraction.targetModel === null) {
+    // Stage 0a: Zero-Quota Direct Warehouse Lookup hanya untuk kueri tanpa model & bukan intent part spesifik
+    if (
+      normalizedQuery &&
+      !rawImage &&
+      !simulateIncompleteFastDraft &&
+      initialModelExtraction.targetModel === null &&
+      deterministicIntent.partTypeGroup === 'general' &&
+      !hasAnyAiSecret
+    ) {
       let directRows: WarehouseRow[] = [];
 
       const { data: aliasMatches } = await supabase
@@ -4002,6 +4785,18 @@ Deno.serve(async (req: Request) => {
 
       const probeDatabaseCount = async (cand: MultiAiQueryAnalysis): Promise<number> => {
         try {
+          if (cand.expected_ahm_codes && cand.expected_ahm_codes.length > 0) {
+            const normExpected = cand.expected_ahm_codes.map(normalizePartCode).filter((c) => c.length >= 6);
+            if (normExpected.length > 0) {
+              const { data: expRows } = await supabase
+                .from('honda_catalog_index')
+                .select('part_code')
+                .in('part_code', normExpected)
+                .limit(20);
+              if (Array.isArray(expRows) && expRows.length > 0) return expRows.length;
+            }
+          }
+
           if (cand.selected_categories.length > 0) {
             const famRaw = (
               cand.vehicle_family ||
@@ -4060,6 +4855,7 @@ Deno.serve(async (req: Request) => {
             hasVehicleInQuery,
             hasRelativeTimeInQuery,
             probeDatabaseCount,
+            simulateIncompleteFastDraft,
           })
         : {
             analysis: null,
@@ -4099,6 +4895,12 @@ Deno.serve(async (req: Request) => {
             ].filter((c) => availableCategories.includes(c)),
             exclude_categories: ['Switch'].filter((c) => availableCategories.includes(c)),
             part_family_terms: ['BOHLAM BELAKANG', 'LAMPU BELAKANG', 'BULB TAILLIGHT', 'LIGHT ASSY'],
+            required_platforms: initialModelExtraction.targetModelDisplay
+              ? [initialModelExtraction.targetModelDisplay]
+              : [],
+            expected_ahm_codes: ['34906GB6921', '33707K1AN81', '33707K1AN01', '33700K81N01'],
+            part_code_prefixes: ['34906', '33707', '33700', '3370A'],
+            workshop_advisory: null,
             vehicle_family: initialModelExtraction.vehicleFamily,
             target_cc: initialModelExtraction.targetCc,
             target_year: initialModelExtraction.targetYear,
@@ -4124,14 +4926,26 @@ Deno.serve(async (req: Request) => {
             official_name: deterministicIntent.officialName || rawQuery.toUpperCase(),
             selected_categories: [],
             exclude_categories: [],
-            part_family_terms: [rawQuery.toUpperCase()],
+            part_family_terms:
+              deterministicIntent.partFamilyTerms.length > 0
+                ? deterministicIntent.partFamilyTerms
+                : [rawQuery.toUpperCase()],
+            required_platforms: initialModelExtraction.targetModelDisplay
+              ? [initialModelExtraction.targetModelDisplay]
+              : [],
+            expected_ahm_codes: [],
+            part_code_prefixes: deterministicIntent.warehouseCodePrefixes,
+            workshop_advisory: null,
             vehicle_family: initialModelExtraction.vehicleFamily,
             target_cc: initialModelExtraction.targetCc,
             target_year: initialModelExtraction.targetYear,
             generation_mode: initialModelExtraction.generationMode,
             model_hint: initialModelExtraction.targetModelDisplay,
             side_hint: sideHint,
-            search_keywords: [rawQuery],
+            search_keywords:
+              deterministicIntent.baseSearchTerms.length > 0
+                ? deterministicIntent.baseSearchTerms
+                : [rawQuery],
             guessed_part_codes: [],
             confidence: 0.5,
             correction_note: initialModelExtraction.modelCorrectionNote,
@@ -4149,6 +4963,15 @@ Deno.serve(async (req: Request) => {
             'PaP Asist hanya melayani pencarian suku cadang motor Honda berdasarkan data gudang Menara Agung Padang Panjang dan katalog Honda Cengkareng.',
           results: [],
           aiMeta: aiMetaPayload,
+          aiTrace: {
+            stage1Winner: orchestratorRes.meta.winnerProvider,
+            stage1Refined: orchestratorRes.meta.mode === 'cross-ai-refined',
+            stage1Refiner: orchestratorRes.meta.refinedByProvider,
+            stage3Winner: null,
+            stage3Refined: false,
+            stage3Refiner: null,
+            latencyMs: Date.now() - requestStartedAt,
+          } satisfies AiTraceTelemetry,
         });
       }
 
@@ -4173,8 +4996,9 @@ Deno.serve(async (req: Request) => {
         aiAnalysis.generation_mode
       );
       const effectiveTargetYear = resolvedModelInfo.targetYear ?? aiAnalysis.target_year ?? null;
-      const effectiveCorrectionNote =
-        resolvedModelInfo.modelCorrectionNote || aiAnalysis.correction_note || null;
+      const effectiveCorrectionNote = sanitizeCleanIndonesianText(
+        resolvedModelInfo.modelCorrectionNote || aiAnalysis.correction_note || null
+      );
       const effectiveIntent: DeterministicPartIntent =
         deterministicIntent.partTypeGroup === 'general' &&
         (aiAnalysis.part_family_terms.length > 0 || officialName)
@@ -4182,17 +5006,35 @@ Deno.serve(async (req: Request) => {
               ...deterministicIntent,
               partFamilyTerms: Array.from(
                 new Set([...aiAnalysis.part_family_terms, officialName])
-              ).slice(0, 6),
+              ).slice(0, 8),
               baseSearchTerms:
                 aiAnalysis.search_keywords.length > 0
                   ? aiAnalysis.search_keywords.slice(0, 2)
                   : deterministicIntent.baseSearchTerms,
+              warehouseCodePrefixes: Array.from(
+                new Set([
+                  ...deterministicIntent.warehouseCodePrefixes,
+                  ...(aiAnalysis.part_code_prefixes ?? []),
+                ])
+              ),
             }
-          : deterministicIntent;
+          : {
+              ...deterministicIntent,
+              warehouseCodePrefixes: Array.from(
+                new Set([
+                  ...deterministicIntent.warehouseCodePrefixes,
+                  ...(aiAnalysis.part_code_prefixes ?? []),
+                ])
+              ),
+            };
 
-      // Jika model motor spesifik terdeteksi (baik dari query maupun dari AI model_hint), wajib gunakan Verified Model-Locked Pipeline!
-      if (resolvedModelInfo.targetModel && resolvedModelInfo.targetModelDisplay) {
-        const verified = await executeModelLockedVerifiedPipeline({
+      // Jalankan 3-Stage AHASS Specialist Pipeline (Stage 2 4-Channel High-Recall + Stage 3 AI Reviewer/Critic)
+      if (
+        resolvedModelInfo.targetModel ||
+        aiAnalysis.selected_categories.length > 0 ||
+        (aiAnalysis.expected_ahm_codes?.length ?? 0) > 0
+      ) {
+        const threeStage = await executeThreeStageAhassPipeline({
           supabase,
           rawQuery: rawQuery || officialName,
           officialName,
@@ -4203,13 +5045,12 @@ Deno.serve(async (req: Request) => {
           targetYear: effectiveTargetYear,
           targetVariant,
           sideHint,
-          aiKeywords,
-          selectedCategories: aiAnalysis.selected_categories,
-          excludeCategories: aiAnalysis.exclude_categories,
+          analysis: aiAnalysis,
           vehicleFamily: resolvedModelInfo.vehicleFamily || aiAnalysis.vehicle_family,
           generationMode: resolvedModelInfo.generationMode,
           targetGenerationCodes: resolvedModelInfo.targetGenerationCodes,
           targetGenerationYears: resolvedModelInfo.targetGenerationYears,
+          simulateIncompleteFastDraft,
         });
 
         const displayLabel = formatDisplayTranslatedQuery(
@@ -4221,54 +5062,39 @@ Deno.serve(async (req: Request) => {
           resolvedModelInfo.targetGenerationLabel
         );
 
+        const aiTrace: AiTraceTelemetry = {
+          stage1Winner: orchestratorRes.meta.winnerProvider
+            ? `${orchestratorRes.meta.winnerProvider}${orchestratorRes.meta.winnerModel ? ` (${orchestratorRes.meta.winnerModel})` : ''}`
+            : null,
+          stage1Refined: orchestratorRes.meta.mode === 'cross-ai-refined',
+          stage1Refiner: orchestratorRes.meta.refinedByProvider
+            ? `${orchestratorRes.meta.refinedByProvider}${orchestratorRes.meta.refinedByModel ? ` (${orchestratorRes.meta.refinedByModel})` : ''}`
+            : null,
+          stage3Winner: threeStage.stage3Winner,
+          stage3Refined: threeStage.stage3Refined,
+          stage3Refiner: threeStage.stage3Refiner,
+          latencyMs: Date.now() - requestStartedAt,
+        };
+
         return jsonResponse(req, {
           isHondaPart: true,
           translatedQuery: displayLabel,
           originalQuery: rawQuery,
           source: 'gemini-free',
           confidence,
-          catalogTier: verified.catalogTier,
-          sourceUrl: verified.sourceUrl,
-          visualNotes: verified.emptyMessage || visualNotes,
+          catalogTier: threeStage.catalogTier,
+          sourceUrl: threeStage.sourceUrl,
+          visualNotes: threeStage.emptyMessage || visualNotes,
           correctionNote: effectiveCorrectionNote,
-          citations: verified.citations,
-          results: verified.results,
+          workshopAdvisory: threeStage.workshopAdvisory,
+          citations: threeStage.citations,
+          results: threeStage.results,
+          aiTrace,
           aiMeta: {
             ...aiMetaPayload,
             generationMode: resolvedModelInfo.generationMode,
           },
         });
-      }
-
-      // Jika kueri tanpa motor spesifik namun punya selected_categories dari Multi-AI, jalankan Category-Anchored Broad Pipeline
-      if (aiAnalysis.selected_categories.length > 0) {
-        const broadCat = await executeBroadPartTypePipeline({
-          supabase,
-          rawQuery: rawQuery || officialName,
-          officialName,
-          intent: effectiveIntent,
-          targetVariant,
-          sideHint,
-          selectedCategories: aiAnalysis.selected_categories,
-          excludeCategories: aiAnalysis.exclude_categories,
-        });
-
-        if (broadCat.results.length > 0) {
-          return jsonResponse(req, {
-            isHondaPart: true,
-            translatedQuery: cleanOfficialNameTypos(officialName),
-            originalQuery: rawQuery,
-            source: 'gemini-free',
-            confidence,
-            catalogTier: broadCat.catalogTier,
-            sourceUrl: broadCat.sourceUrl,
-            visualNotes,
-            correctionNote: effectiveCorrectionNote,
-            citations: broadCat.citations,
-            results: broadCat.results,
-            aiMeta: aiMetaPayload,
-          });
-        }
       }
 
       // Stage 2 (Non-Model Query): Lookup katalog Honda Cengkareng

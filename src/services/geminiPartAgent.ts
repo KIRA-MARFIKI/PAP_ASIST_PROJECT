@@ -45,6 +45,7 @@ interface EdgeMergedResult {
   substituteCodes?: string[];
   variantLabel?: 'ABS' | 'CBS' | 'ISS' | 'STD' | 'TOKICO' | 'NISSIN' | null;
   packageLabel?: string | null;
+  fitmentGroup?: string | null;
 }
 
 interface EdgeSearchResponse {
@@ -56,6 +57,8 @@ interface EdgeSearchResponse {
   confidence?: 'high' | 'medium' | 'low';
   visualNotes?: string | null;
   correctionNote?: string | null;
+  workshopAdvisory?: string | null;
+  aiTrace?: Record<string, unknown> | null;
   results?: EdgeMergedResult[];
   errorType?: string;
   message?: string;
@@ -140,6 +143,7 @@ function mapEdgeResponse(data: EdgeSearchResponse, fallbackQuery: string): Searc
         substituteCodes: Array.isArray(item.substituteCodes) ? item.substituteCodes : [],
         variantLabel: item.variantLabel ?? null,
         packageLabel: item.packageLabel ?? null,
+        fitmentGroup: item.fitmentGroup ?? null,
       }))
     : [];
 
@@ -150,6 +154,8 @@ function mapEdgeResponse(data: EdgeSearchResponse, fallbackQuery: string): Searc
     confidence: data.confidence,
     visualNotes: data.visualNotes ?? null,
     correctionNote: data.correctionNote ?? null,
+    workshopAdvisory: data.workshopAdvisory ?? null,
+    aiTrace: data.aiTrace ?? null,
     results,
   };
 }

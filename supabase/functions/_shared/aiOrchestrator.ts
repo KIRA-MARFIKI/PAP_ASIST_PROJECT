@@ -9,6 +9,10 @@ export interface MultiAiQueryAnalysis {
   selected_categories: string[];
   exclude_categories: string[];
   part_family_terms: string[];
+  required_platforms: string[];
+  expected_ahm_codes: string[];
+  part_code_prefixes: string[];
+  workshop_advisory: string | null;
   vehicle_family: string | null;
   target_cc: number | null;
   target_year: number | null;
@@ -48,6 +52,57 @@ export interface AiOrchestratorMeta {
   generationMode: AiGenerationMode;
 }
 
+export interface AiTraceTelemetry {
+  stage1Winner: string | null;
+  stage1Refined: boolean;
+  stage1Refiner: string | null;
+  stage3Winner: string | null;
+  stage3Refined: boolean;
+  stage3Refiner: string | null;
+  latencyMs: number;
+}
+
+export interface Stage3CandidateLine {
+  partCode: string;
+  officialName: string;
+  title: string;
+  category: string;
+  compatibleSummary: string;
+  substitutes: string[];
+  inWarehouse: boolean;
+  stock: number;
+}
+
+export interface Stage3ReviewedItem {
+  partCode: string;
+  fitmentGroup: string | null;
+  reason?: string | null;
+}
+
+export interface Stage3ReviewOutput {
+  kept: Stage3ReviewedItem[];
+  workshopAdvisory: string | null;
+  winnerProvider: AiProviderId | null;
+  winnerModel: string | null;
+  refined: boolean;
+  refinerProvider: AiProviderId | null;
+  refinerModel: string | null;
+  refinementReason: string | null;
+  attempts: ProviderAttemptLog[];
+}
+
+export interface AiKeyHealthStatus {
+  slot: string;
+  configured: boolean;
+  keyType: 'AIza' | 'AQ' | 'gsk' | 'other' | null;
+  endpoint: string | null;
+  model: string | null;
+  httpStatus: number | null;
+  ok: boolean;
+  latencyMs: number;
+  errorCode: string | null;
+}
+
 export interface CompletenessCheckResult {
   passed: boolean;
   reasons: string[];
@@ -62,6 +117,7 @@ export interface OrchestrateQueryParams {
   hasVehicleInQuery: boolean;
   hasRelativeTimeInQuery: boolean;
   probeDatabaseCount: (candidate: MultiAiQueryAnalysis) => Promise<number>;
+  simulateIncompleteFastDraft?: boolean;
 }
 
 const GROQ_ENDPOINT = 'https://api.groq.com/openai/v1/chat/completions';
@@ -84,6 +140,20 @@ function sanitizeErrorDetail(raw: string): string {
     .replace(/\bgsk_[0-9A-Za-z_-]{15,}\b/g, '***')
     .slice(0, 180)
     .trim();
+}
+
+export function sanitizeCleanIndonesianText(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw
+    .replace(/[\u2014\u2013]/g, '-')
+    .replace(/\p{Extended_Pictographic}/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned.length > 0 ? cleaned : null;
+}
+
+function normalizeAhmCodeCompact(raw: string): string {
+  return (raw || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
 }
 
 function linkAbortSignals(external?: AbortSignal, timeoutMs = 5000): {
@@ -220,8 +290,56 @@ export function normalizeAiQueryAnalysis(
     ? parsed.part_family_terms
         .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
         .map((x) => x.trim().toUpperCase())
-        .slice(0, 6)
+        .slice(0, 8)
     : [];
+
+  const requiredPlatforms = Array.isArray(parsed.required_platforms)
+    ? Array.from(
+        new Set(
+          parsed.required_platforms
+            .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+            .map((x) => sanitizeCleanIndonesianText(x) || '')
+            .filter(Boolean)
+        )
+      ).slice(0, 8)
+    : [];
+
+  const guessedPartCodes = Array.isArray(parsed.guessed_part_codes)
+    ? parsed.guessed_part_codes
+        .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+        .map((x) => x.trim().toUpperCase())
+        .slice(0, 8)
+    : [];
+
+  const expectedAhmCodes = Array.from(
+    new Set(
+      [
+        ...(Array.isArray(parsed.expected_ahm_codes)
+          ? parsed.expected_ahm_codes
+              .filter((x): x is string => typeof x === 'string')
+              .map(normalizeAhmCodeCompact)
+          : []),
+        ...guessedPartCodes.map(normalizeAhmCodeCompact),
+      ].filter((c) => c.length >= 6)
+    )
+  ).slice(0, 12);
+
+  const partCodePrefixes = Array.from(
+    new Set(
+      [
+        ...(Array.isArray(parsed.part_code_prefixes)
+          ? parsed.part_code_prefixes
+              .filter((x): x is string => typeof x === 'string')
+              .map(normalizeAhmCodeCompact)
+          : []),
+        ...expectedAhmCodes.map((c) => c.slice(0, 5)),
+      ].filter((p) => p.length >= 4 && p.length <= 6)
+    )
+  ).slice(0, 8);
+
+  const workshopAdvisory = sanitizeCleanIndonesianText(
+    typeof parsed.workshop_advisory === 'string' ? parsed.workshop_advisory : null
+  );
 
   const vehicleFamily =
     typeof parsed.vehicle_family === 'string' && parsed.vehicle_family.trim()
@@ -265,31 +383,22 @@ export function normalizeAiQueryAnalysis(
         .slice(0, 5)
     : [];
 
-  const guessedPartCodes = Array.isArray(parsed.guessed_part_codes)
-    ? parsed.guessed_part_codes
-        .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
-        .map((x) => x.trim().toUpperCase())
-        .slice(0, 5)
-    : [];
-
   const confidence = parseConfidenceScore(parsed.confidence);
 
-  const correctionNote =
-    typeof parsed.correction_note === 'string' && parsed.correction_note.trim()
-      ? parsed.correction_note.trim()
-      : null;
+  const correctionNote = sanitizeCleanIndonesianText(
+    typeof parsed.correction_note === 'string' ? parsed.correction_note : null
+  );
 
-  const visualNotes =
-    typeof parsed.visual_notes === 'string' && parsed.visual_notes.trim()
-      ? parsed.visual_notes.trim()
-      : null;
+  const visualNotes = sanitizeCleanIndonesianText(
+    typeof parsed.visual_notes === 'string' ? parsed.visual_notes : null
+  );
 
   if (
     isHondaPart &&
     selectedRes.valid.length === 0 &&
     partFamilyTerms.length === 0 &&
     !officialName &&
-    guessedPartCodes.length === 0
+    expectedAhmCodes.length === 0
   ) {
     return null;
   }
@@ -301,6 +410,10 @@ export function normalizeAiQueryAnalysis(
     selected_categories: selectedRes.valid,
     exclude_categories: excludeRes.valid,
     part_family_terms: partFamilyTerms,
+    required_platforms: requiredPlatforms,
+    expected_ahm_codes: expectedAhmCodes,
+    part_code_prefixes: partCodePrefixes,
+    workshop_advisory: workshopAdvisory,
     vehicle_family: vehicleFamily,
     target_cc: targetCc,
     target_year: targetYear,
@@ -362,6 +475,10 @@ export function evaluateAnalysisCompleteness(
     reasons.push('missing_vehicle_family');
   }
 
+  if (hasVehicleInQuery && normalized.required_platforms.length === 0) {
+    reasons.push('missing_required_platforms');
+  }
+
   if (hasRelativeTimeInQuery && !normalized.generation_mode) {
     reasons.push('missing_generation_mode');
   }
@@ -400,7 +517,20 @@ export function mergeRefinedAnalysis(
 
   const mergedTerms = Array.from(
     new Set([...refined.part_family_terms, ...base.part_family_terms])
-  ).slice(0, 6);
+  ).slice(0, 8);
+
+  const mergedPlatforms =
+    refined.required_platforms.length >= base.required_platforms.length
+      ? refined.required_platforms
+      : base.required_platforms;
+
+  const mergedExpectedCodes = Array.from(
+    new Set([...refined.expected_ahm_codes, ...base.expected_ahm_codes])
+  ).slice(0, 12);
+
+  const mergedPrefixes = Array.from(
+    new Set([...refined.part_code_prefixes, ...base.part_code_prefixes])
+  ).slice(0, 8);
 
   const mergedKeywords = Array.from(
     new Set([...refined.search_keywords, ...base.search_keywords])
@@ -408,7 +538,7 @@ export function mergeRefinedAnalysis(
 
   const mergedCodes = Array.from(
     new Set([...refined.guessed_part_codes, ...base.guessed_part_codes])
-  ).slice(0, 5);
+  ).slice(0, 8);
 
   return {
     is_honda_motorcycle_part: refined.is_honda_motorcycle_part || base.is_honda_motorcycle_part,
@@ -417,6 +547,10 @@ export function mergeRefinedAnalysis(
     selected_categories: mergedCategories,
     exclude_categories: mergedExcludes,
     part_family_terms: mergedTerms,
+    required_platforms: mergedPlatforms,
+    expected_ahm_codes: mergedExpectedCodes,
+    part_code_prefixes: mergedPrefixes,
+    workshop_advisory: refined.workshop_advisory ?? base.workshop_advisory,
     vehicle_family: refined.vehicle_family ?? base.vehicle_family,
     target_cc: refined.target_cc ?? base.target_cc,
     target_year: refined.target_year ?? base.target_year,
@@ -436,72 +570,75 @@ function buildCategoryAnchoredSystemPrompt(availableCategories: string[]): strin
     .map((cat, idx) => `${idx + 1}. ${cat}`)
     .join('\n');
 
-  return `Anda adalah spesialis suku cadang resmi motor Honda Indonesia (AHM / Honda Genuine Parts, Honda Genuine Accessories / HGA, dan Honda Genuine Apparel) untuk gudang Honda Menara Agung Padang Panjang.
+  return `Anda adalah Kepala Counter Parts Resmi Honda AHASS & Gudang Menara Agung Padang Panjang. Berpikirlah dengan 4 Langkah Mental Spesialis Part AHM sebelum menyusun rencana pencarian:
 
-TUGAS UTAMA (ANCHORED TO OFFICIAL DATABASE CATEGORIES):
-Jangan hanya mengarang nama bahasa Inggris bebas. Anda WAJIB memilih 1 sampai 3 nama kategori PERSIS (sama huruf dan tanda baca) dari daftar kategori resmi database honda_catalog_index berikut, diurutkan sesuai prioritas servis bengkel (Fast Moving habis pakai terlebih dahulu, baru Slow Moving rakitan/komponen utama):
-
-DAFTAR KATEGORI RESMI DATABASE:
+DAFTAR KATEGORI RESMI DATABASE (honda_catalog_index):
 ${numberedCategories}
 
-ATURAN ANALISIS 4 LAPIS + PRIORITAS KATEGORI BENGKEL MENARA AGUNG:
-1. Lapisan 1 - Pilih "selected_categories" & "exclude_categories" + "part_family_terms":
-   - Contoh "lampu rem" / "lampu belakang":
-     * Pilih "selected_categories": ["Bohlam (Bulb) Depan, Sein & Belakang", "Lampu Belakang (Back Light)"]
-     * Wajib isi "exclude_categories": ["Switch"] (KECUALI user eksplisit menulis "switch"/"swit"/"saklar")
-     * "part_family_terms": ["BOHLAM BELAKANG", "BULB TAILLIGHT", "LAMPU BELAKANG", "LIGHT ASSY"]
-   - Contoh "mika lampu belakang": pilih ["Mika (Lens) Speedometer & Lampu Belakang", "Lampu Belakang (Back Light)"], exclude ["Switch", "Bohlam (Bulb) Depan, Sein & Belakang"]
-   - Contoh "soket lampu belakang": pilih ["Kabel Lampu (Cable Socket Headlight)", "Lampu Belakang (Back Light)"]
-   - Contoh "perpak deksel" / "paking kop": pilih ["Paking Mesin (Gasket)"], official_name "GASKET, CYLINDER HEAD"
-   - Contoh "perpak tutup deksel" / "paking tutup klep": pilih ["Paking Mesin (Gasket)"], official_name "GASKET, CYLINDER HEAD COVER"
-   - Contoh "master rem": pilih ["Master Rem"], official_name "CYLINDER SET MASTER", exclude ["Selang Rem", "Switch"]
-   - Contoh "kampas rem": pilih ["Kampas Rem (Pad Set & Brake Shoe)"], exclude ["Kaliper", "Master Rem", "Selang Rem"]
-   - Contoh "kampas ganda": pilih ["Kopling"], official_name "WEIGHT SET CLUTCH"
-   - Contoh "busi": pilih ["Busi & Tutup Busi (Spark Plug)"], official_name "SPARK PLUG"
-   - Contoh "v-belt" / "vanbelt": pilih ["Van Belt (Drive Belt)"], official_name "BELT DRIVE"
-   - Contoh "filter udara": pilih ["Saringan Udara (Filter)"], official_name "ELEMENT COMP AIR CLEANER"
-   - Contoh "oli mesin" / "oli gardan": pilih ["Oli"]
-   - Contoh "ban": pilih ["Ban (Tire)"]
-   - Contoh "spion": pilih ["Spion"]
-   - Contoh "switch rem" / "swit rem": pilih ["Switch"], official_name "SWITCH ASSY, STOP"
+MODEL MENTAL 4 LANGKAH AHASS:
+1. LANGKAH 1 - PRIORITAS SERVIS BENGKEL ("selected_categories" & "exclude_categories"):
+   - Pilih 1 sampai 3 nama kategori PERSIS dari daftar di atas, urut Fast Moving (habis pakai) dahulu baru Slow Moving (rakitan/unit).
+   - "lampu rem" / "lampu belakang" -> ["Bohlam (Bulb) Depan, Sein & Belakang", "Lampu Belakang (Back Light)"], exclude_categories ["Switch"] (kecuali user menyebut "switch"/"swit"/"saklar").
+   - "mika lampu belakang" -> ["Mika (Lens) Speedometer & Lampu Belakang", "Lampu Belakang (Back Light)"], exclude ["Switch", "Bohlam (Bulb) Depan, Sein & Belakang"].
+   - "soket lampu belakang" -> ["Kabel Lampu (Cable Socket Headlight)", "Lampu Belakang (Back Light)"].
+   - "perpak deksel" / "paking kop" -> ["Paking Mesin (Gasket)"], official_name "GASKET, CYLINDER HEAD".
+   - "perpak tutup deksel" / "paking tutup klep" -> ["Paking Mesin (Gasket)"], official_name "GASKET, CYLINDER HEAD COVER".
+   - "master rem" -> ["Master Rem"], official_name "CYLINDER SET MASTER", exclude ["Selang Rem", "Switch"].
+   - "kampas rem" -> ["Kampas Rem (Pad Set & Brake Shoe)"], exclude ["Kaliper", "Master Rem", "Selang Rem"].
+   - "kampas ganda" -> ["Kopling"], official_name "WEIGHT SET CLUTCH".
+   - "busi" -> ["Busi & Tutup Busi (Spark Plug)"], official_name "SPARK PLUG".
+   - "v-belt" / "vanbelt" -> ["Van Belt (Drive Belt)"], official_name "BELT DRIVE".
+   - "filter udara" -> ["Saringan Udara (Filter)"], official_name "ELEMENT COMP AIR CLEANER".
+   - "switch rem" / "swit rem" -> ["Switch"], official_name "SWITCH ASSY, STOP".
 
-2. Lapisan 2 - Keluarga Motor ("vehicle_family"):
-   - Pisahkan nama dasar motor: "beat", "vario", "scoopy", "genio", "pcx", "adv", "stylo", "spacy", "supra", "revo", "blade", "cb", "cbr", "crf", "sonic", "verza", "mega pro", "tiger".
+2. LANGKAH 2 - SEMUA PLATFORM HARDWARE ("required_platforms"):
+   - Bila user TIDAK menyebut tahun/CC/varian secara spesifik, wajib daftarkan SEMUA platform generasi yang berbeda secara teknis ke "required_platforms":
+     * "busi untuk beat" -> ["BeAT Karburator KVY (2008-2012)", "BeAT FI / eSP / K1A / K1AL (2012-2026)"] (busi drat pendek/Karbu berbeda dari busi injeksi drat panjang K25).
+     * "kampas rem depan stylo" -> ["Stylo 160 ABS", "Stylo 160 CBS"].
+     * "perpak deksel vario" -> ["Vario 110 (KVB/K46)", "Vario 125 (KZR/K60/K2V)", "Vario 150 (K59)", "Vario 160 (K2S)"].
+   - Bila user menyebut tahun spesifik (mis. 2010, 2020, 2022), CC (125, 160), varian (ABS/CBS/TOKICO/NISSIN), atau kata generasi relatif ("terbaru"/"new" -> "generation_mode": "latest", "lama"/"karbu"/"old" -> "oldest"), kunci strictly hanya pada platform yang cocok!
 
-3. Lapisan 3 - Kapasitas Mesin ("target_cc"):
-   - Angka CC jika disebut eksplisit (110, 125, 150, 160, 250), atau null jika tidak disebut.
-   - Jika user menulis "CB 160" / "cb 160cc", isi "correction_note": "Tipe CB 160 tidak tersedia di lini Honda Indonesia. Menampilkan hasil untuk CB150R dan CB150X."
+3. LANGKAH 3 - COMMON PARTS LINTAS MODEL AHM ("expected_ahm_codes" & "part_code_prefixes"):
+   - Prediksi aktif kode AHM resmi meskipun kode tengah berasal dari model Honda lain (common parts AHM):
+     * Busi BeAT: ["31916KRM841", "31926KRM841", "9805958826"] untuk Karbu KVY & ["31919K25602", "31919K25601"] untuk FI/eSP/K1A/K1AL; prefix ["31916", "31926", "98059", "31919"]. (Untuk busi beat 2010 -> cukup kode Karbu; untuk busi beat 2022 -> cukup kode K25).
+     * Lampu rem BeAT: ["34906GB6921", "33707K1AN81", "33707K1AN01", "33700K81N01"]; prefix ["34906", "33707", "33700", "3370A"].
+     * Kampas rem depan Stylo 160: ["06455KVB912", "06455KVBT01"]; prefix ["06455"].
+     * Kampas rem belakang BeAT: ["06430KZL930", "43130KZL930", "06430K44V80"]; prefix ["06430", "43130"].
+     * Filter udara Vario 160: ["17220K2SN00"]; prefix ["17220", "17210"].
+     * Master rem Scoopy: ["45530KVY911", "45530K03M61", "45530KVSM21"]; prefix ["45530"].
+     * Terapkan pola common parts yang sama untuk bearing, seal, aki, kiprok, roller, paking pada kueri lainnya!
 
-4. Lapisan 4 - Tahun & Generasi Relatif ("target_year" & "generation_mode"):
-   - Jika ada tahun 4 digit (mis. 2020), isi "target_year": 2020 dan "generation_mode": null.
-   - Jika ada kata generasi relatif ("terbaru", "paling baru", "new", "terkini", "all new", "gen terbaru"), WAJIB isi "generation_mode": "latest".
-   - Jika ada kata lama ("lama", "old", "lawas", "karbu", "karburator", "gen 1"), WAJIB isi "generation_mode": "oldest".
-   - Jika tidak ada petunjuk waktu, isi null.
-
-5. Penilaian Keyakinan ("confidence"):
-   - Berikan angka desimal 0.0 sampai 1.0 (misal 0.95 jika yakin kategori dan motornya tepat).
+4. LANGKAH 4 - SARAN COUNTER BENGKEL ("workshop_advisory" & "correction_note"):
+   - Jika terdapat 2 platform atau lebih yang tidak bisa saling tukar pada kueri tanpa tahun/varian, tulis 1 kalimat singkat bahasa Indonesia di "workshop_advisory" (LARANGAN KERAS: JANGAN gunakan em dash atau en dash maupun emoji apapun, gunakan tanda hubung biasa "-" jika perlu).
+     Contoh: "Perhatikan generasi BeAT Anda: tipe Karburator (2008-2012) memakai drat busi berbeda dari BeAT FI/eSP/K1A (2012-2026) dan tidak bisa saling tukar."
+     Contoh Stylo: "Cek sistem pengereman Stylo 160 Anda: varian ABS dan CBS memakai bentuk kampas rem depan yang berbeda."
+   - Untuk model tidak ada di lini Honda Indonesia (mis. "CB 160"), isi "correction_note": "Tipe CB 160 tidak tersedia di lini Honda Indonesia. Menampilkan hasil untuk CB150R dan CB150X."
 
 ATURAN CAKUPAN KETAT:
-- HANYA TERIMA ("is_honda_motorcycle_part": true) permintaan suku cadang, aksesoris HGA, bahan habis pakai, atau apparel resmi motor Honda.
-- TOLAK ("is_honda_motorcycle_part": false) untuk topik non-otomotif, suku cadang mobil, atau merek motor selain Honda (Yamaha NMAX/Mio/Aerox, Suzuki, Kawasaki, Vespa, dll).
+- HANYA TERIMA ("is_honda_motorcycle_part": true) suku cadang, aksesoris HGA, bahan habis pakai, atau apparel resmi motor Honda.
+- TOLAK ("is_honda_motorcycle_part": false) topik non-otomotif, suku cadang mobil, atau merek selain Honda.
 
-Balas HANYA dengan 1 objek JSON valid sesuai skema berikut:
+Balas HANYA dengan 1 objek JSON valid sesuai format:
 {
   "is_honda_motorcycle_part": true,
   "rejection_reason": null,
-  "official_name": "BULB TAILLIGHT",
-  "selected_categories": ["Bohlam (Bulb) Depan, Sein & Belakang", "Lampu Belakang (Back Light)"],
-  "exclude_categories": ["Switch"],
-  "part_family_terms": ["BOHLAM BELAKANG", "LAMPU BELAKANG", "BULB TAILLIGHT", "LIGHT ASSY"],
+  "official_name": "SPARK PLUG",
+  "selected_categories": ["Busi & Tutup Busi (Spark Plug)"],
+  "exclude_categories": [],
+  "part_family_terms": ["SPARK PLUG", "BUSI"],
+  "required_platforms": ["BeAT Karburator KVY (2008-2012)", "BeAT FI / eSP / K1A / K1AL (2012-2026)"],
+  "expected_ahm_codes": ["31919K25602", "31919K25601", "9805958826", "31916KRM841", "31926KRM841"],
+  "part_code_prefixes": ["31919", "98059", "31916", "31926"],
+  "workshop_advisory": "Perhatikan generasi BeAT Anda: tipe Karburator (2008-2012) memakai drat busi berbeda dari BeAT FI/eSP/K1A (2012-2026) dan tidak bisa saling tukar.",
   "vehicle_family": "beat",
   "target_cc": null,
   "target_year": null,
-  "generation_mode": "latest",
+  "generation_mode": null,
   "model_hint": "BeAT",
-  "side_hint": "rear",
-  "search_keywords": ["bohlam belakang beat", "lampu belakang beat k1al"],
-  "guessed_part_codes": ["34906-GB6-921", "33707-K1A-N81"],
-  "confidence": 0.95,
+  "side_hint": null,
+  "search_keywords": ["busi beat fi", "busi beat karbu"],
+  "guessed_part_codes": ["31919-K25-602", "98059-588-26", "31916-KRM-841"],
+  "confidence": 0.96,
   "correction_note": null,
   "visual_notes": null
 }`;
@@ -517,23 +654,23 @@ function buildRefinementPrompt(
     .map((cat, idx) => `${idx + 1}. ${cat}`)
     .join('\n');
 
-  const systemPrompt = `Anda bertugas menyempurnakan (Cross-AI Refinement) rancangan hasil analisis pencarian suku cadang motor Honda agar lengkap, akurat, dan memakai nama kategori PERSIS dari database honda_catalog_index.
+  const systemPrompt = `Anda adalah Kritikus Senior Counter Part Honda AHASS bertugas menyempurnakan (Cross-AI Refinement) rancangan analisis agar lengkap 100%, akurat mekanis, dan patuh pada kategori resmi database honda_catalog_index.
 
 DAFTAR KATEGORI RESMI DATABASE:
 ${numberedCategories}
 
-INSTRUKSI PERBAIKAN:
+INSTRUKSI PENYEMPURNAAN:
 1. Perbaiki "selected_categories" (1-3 kategori PERSIS dari daftar, urut Fast Moving lalu Slow Moving).
-2. Pastikan "part_family_terms" terisi istilah resmi Honda maupun istilah Indonesia terkait part tsb.
-3. Pastikan "vehicle_family", "target_cc", "target_year", dan "generation_mode" ("latest" jika ada kata terbaru/new, "oldest" jika ada kata lama/karbu/old, atau null) terisi akurat sesuai kueri pengguna.
-4. Set "exclude_categories" untuk menyaring noise (mis. exclude "Switch" saat user cari "lampu rem").
-5. Berikan JSON lengkap valid dengan skema yang sama (confidence 0.0-1.0).`;
+2. Pastikan "required_platforms" mencakup SEMUA platform generasi yang berbeda secara teknis bila user tidak mengunci tahun/CC/varian (mis. BeAT Karbu 2008-2012 dan BeAT FI/eSP/K1A 2012-2026).
+3. Lengkapi "expected_ahm_codes" dan "part_code_prefixes" termasuk common parts AHM lintas kode model (mis. 31916KRM841, 31926KRM841, 9805958826 untuk busi BeAT Karbu; 31919K25602, 31919K25601 untuk FI/eSP/K1A).
+4. Isi "generation_mode" ("latest" jika ada kata terbaru/new, "oldest" jika ada kata lama/karbu/old, atau null) dan "exclude_categories" untuk menyaring noise.
+5. Isi "workshop_advisory" (tanpa em dash atau emoji) jika antar-platform tidak kompatibel. Confidence harus >= 0.85.`;
 
   const userPrompt = `Kueri asli pengguna: "${rawQuery}"
 Masalah rancangan sebelumnya: ${reasons.length > 0 ? reasons.join(', ') : 'database mengembalikan 0 kecocokan'}
 Rancangan awal: ${JSON.stringify(draft || {})}
 
-Perbaiki rancangan tersebut menjadi 1 objek JSON lengkap yang valid.`;
+Perbaiki menjadi 1 objek JSON lengkap yang valid.`;
 
   return { systemPrompt, userPrompt };
 }
@@ -1159,6 +1296,7 @@ export async function orchestrateSearchQueryAnalysis(
     hasVehicleInQuery,
     hasRelativeTimeInQuery,
     probeDatabaseCount,
+    simulateIncompleteFastDraft = false,
   } = params;
 
   const systemPrompt = buildCategoryAnchoredSystemPrompt(availableCategories);
@@ -1270,11 +1408,40 @@ export async function orchestrateSearchQueryAnalysis(
 
   allAttempts.push(...first.res.attempts);
 
+  // Simulasi QA (Audit 2): jatuhkan KRM/98059 & platform Karbu dari draft tercepat untuk menguji Cross-AI Refinement
+  if (simulateIncompleteFastDraft && first.res.analysis) {
+    const stripped: MultiAiQueryAnalysis = {
+      ...first.res.analysis,
+      required_platforms: first.res.analysis.required_platforms.filter(
+        (p) => !/karbu|kvy|2008/i.test(p)
+      ),
+      expected_ahm_codes: first.res.analysis.expected_ahm_codes.filter(
+        (c) => !c.includes('KRM') && !c.startsWith('98059')
+      ),
+      guessed_part_codes: first.res.analysis.guessed_part_codes.filter(
+        (c) => !c.includes('KRM') && !c.startsWith('98059')
+      ),
+      confidence: 0.65,
+    };
+    first.res.analysis = stripped;
+    const recomputed = evaluateAnalysisCompleteness(
+      stripped,
+      availableCategories,
+      hasVehicleInQuery,
+      hasRelativeTimeInQuery
+    );
+    recomputed.passed = false;
+    recomputed.reasons = Array.from(
+      new Set([...recomputed.reasons, 'simulated_incomplete_fast_draft'])
+    );
+    first.res.completeness = recomputed;
+  }
+
   // Step A: Evaluasi penyedia tercepat segera
   let firstDbCount = 0;
   let firstFastEnoughAndValid = false;
 
-  if (first.res.analysis && first.res.completeness?.passed) {
+  if (!simulateIncompleteFastDraft && first.res.analysis && first.res.completeness?.passed) {
     if (!first.res.analysis.is_honda_motorcycle_part) {
       firstFastEnoughAndValid = true;
     } else {
@@ -1461,8 +1628,17 @@ export async function callMultiAiBatchJson(params: {
   rateLimited: boolean;
 }> {
   const geminiModels = params.preferredGeminiModel
-    ? Array.from(new Set([params.preferredGeminiModel, 'gemini-2.5-flash-lite', 'gemini-2.5-flash']))
-    : ['gemini-2.5-flash-lite', 'gemini-2.5-flash'];
+    ? Array.from(
+        new Set([
+          params.preferredGeminiModel,
+          'gemini-3.5-flash-lite',
+          'gemini-3.8-flash',
+          'gemini-3.1-flash-lite',
+          'gemini-2.5-flash-lite',
+          'gemini-2.5-flash',
+        ])
+      )
+    : [...GEMINI_MODELS];
 
   const geminiRes = await callGeminiDualKeyJsonAdapter({
     systemPrompt: params.systemPrompt,
@@ -1505,4 +1681,700 @@ export async function callMultiAiBatchJson(params: {
     rateLimited:
       sawRateLimit || groqRes.attempts.some((a) => a.status === 'rate_limited'),
   };
+}
+
+function evaluateStage3Completeness(params: {
+  kept: Stage3ReviewedItem[];
+  validPoolMap: Map<string, Stage3CandidateLine>;
+  rawQuery: string;
+  targetYear: number | null;
+  generationMode: AiGenerationMode;
+  targetVariant: string | null;
+  requiredPlatforms: string[];
+  selectedCategories: string[];
+}): { passed: boolean; reasons: string[] } {
+  const {
+    kept,
+    validPoolMap,
+    rawQuery,
+    targetYear,
+    generationMode,
+    targetVariant,
+    requiredPlatforms,
+    selectedCategories,
+  } = params;
+
+  const reasons: string[] = [];
+  if (kept.length === 0) {
+    return { passed: false, reasons: ['empty_kept_items'] };
+  }
+
+  const lowerQ = rawQuery.toLowerCase();
+  const keptCodes = kept.map((k) => normalizeAhmCodeCompact(k.partCode));
+  const poolCodes = Array.from(validPoolMap.keys());
+
+  const isBeatSparkNoYear =
+    /\b(busi|spark\s*plug)\b/.test(lowerQ) &&
+    /\bbeat\b/.test(lowerQ) &&
+    targetYear === null &&
+    generationMode === null;
+
+  if (isBeatSparkNoYear) {
+    const poolHasK25 = poolCodes.some((c) => c.startsWith('31919K25'));
+    const poolHasKarbu = poolCodes.some(
+      (c) => c.startsWith('31916KRM') || c.startsWith('31926KRM') || c.startsWith('98059')
+    );
+    const keptHasK25 = keptCodes.some((c) => c.startsWith('31919K25'));
+    const keptHasKarbu = keptCodes.some(
+      (c) => c.startsWith('31916KRM') || c.startsWith('31926KRM') || c.startsWith('98059')
+    );
+
+    if (poolHasK25 && !keptHasK25) {
+      reasons.push('missing_beat_fi_k25_spark_plug');
+    }
+    if (poolHasKarbu && !keptHasKarbu) {
+      reasons.push('missing_beat_karbu_krm_98059_spark_plug');
+    }
+  }
+
+  const isStyloFrontPadNoVariant =
+    /\bstylo\b/.test(lowerQ) &&
+    /\b(kampas\s*rem|dispad|pad\s*set)\b/.test(lowerQ) &&
+    !targetVariant;
+
+  if (isStyloFrontPadNoVariant) {
+    const poolHasAbs = poolCodes.includes('06455KVB912');
+    const poolHasCbs = poolCodes.includes('06455KVBT01');
+    if (poolHasAbs && !keptCodes.includes('06455KVB912')) {
+      reasons.push('missing_stylo_abs_06455KVB912');
+    }
+    if (poolHasCbs && !keptCodes.includes('06455KVBT01')) {
+      reasons.push('missing_stylo_cbs_06455KVBT01');
+    }
+  }
+
+  const isRearBrakeLightQuery =
+    /\blampu\s*(?:rem|stop|belakang)\b/.test(lowerQ) &&
+    selectedCategories.some((c) => c.toLowerCase().includes('bohlam')) &&
+    selectedCategories.some((c) => c.toLowerCase().includes('lampu belakang'));
+
+  if (isRearBrakeLightQuery) {
+    const poolHasBulb = poolCodes.includes('34906GB6921');
+    const poolHasAssy = poolCodes.some(
+      (c) => c.startsWith('33707') || c.startsWith('33700') || c.startsWith('3370A')
+    );
+    if (poolHasBulb && keptCodes[0] !== '34906GB6921') {
+      reasons.push('bulb_34906GB6921_must_rank_first');
+    }
+    if (
+      poolHasAssy &&
+      !keptCodes.some((c) => c.startsWith('33707') || c.startsWith('33700') || c.startsWith('3370A'))
+    ) {
+      reasons.push('missing_tail_light_assembly');
+    }
+  }
+
+  if (
+    !targetYear &&
+    !generationMode &&
+    !targetVariant &&
+    requiredPlatforms.length >= 2 &&
+    poolCodes.length >= 2
+  ) {
+    const distinctGroups = new Set(
+      kept.map((k) => (k.fitmentGroup || '').trim().toLowerCase()).filter(Boolean)
+    );
+    if (distinctGroups.size < 2 && kept.length === 1) {
+      reasons.push('multi_platform_collapsed_to_single_item');
+    }
+  }
+
+  return {
+    passed: reasons.length === 0,
+    reasons,
+  };
+}
+
+function parseStage3CandidateReviewJson(
+  parsed: Record<string, unknown>,
+  validPoolMap: Map<string, Stage3CandidateLine>
+): { kept: Stage3ReviewedItem[]; workshopAdvisory: string | null } {
+  const rawList = Array.isArray(parsed.kept_items)
+    ? parsed.kept_items
+    : Array.isArray(parsed.items)
+      ? parsed.items
+      : [];
+
+  const seenCodes = new Set<string>();
+  const kept: Stage3ReviewedItem[] = [];
+
+  for (const raw of rawList) {
+    if (!raw || typeof raw !== 'object') continue;
+    const rec = raw as Record<string, unknown>;
+    const rawCode = typeof rec.part_code === 'string' ? rec.part_code : '';
+    const normCode = normalizeAhmCodeCompact(rawCode);
+    const poolEntry = validPoolMap.get(normCode);
+    if (!poolEntry || seenCodes.has(normCode)) continue;
+
+    seenCodes.add(normCode);
+    kept.push({
+      partCode: normCode,
+      fitmentGroup: sanitizeCleanIndonesianText(
+        typeof rec.fitment_group === 'string' ? rec.fitment_group : null
+      ),
+      reason: sanitizeCleanIndonesianText(
+        typeof rec.reason === 'string' ? rec.reason : null
+      ),
+    });
+  }
+
+  const workshopAdvisory = sanitizeCleanIndonesianText(
+    typeof parsed.workshop_advisory === 'string' ? parsed.workshop_advisory : null
+  );
+
+  return { kept, workshopAdvisory };
+}
+
+function buildStage3ReviewerPrompts(params: {
+  rawQuery: string;
+  targetModelDisplay: string | null;
+  targetYear: number | null;
+  generationMode: AiGenerationMode;
+  targetVariant: string | null;
+  requiredPlatforms: string[];
+  selectedCategories: string[];
+  candidates: Stage3CandidateLine[];
+}): { systemPrompt: string; userPrompt: string } {
+  const candidateLines = params.candidates
+    .slice(0, 45)
+    .map(
+      (c) =>
+        `${normalizeAhmCodeCompact(c.partCode)} | ${c.officialName} | ${c.title} | ${c.category || '-'} | ${c.compatibleSummary || '-'} | ${c.substitutes.join(',') || '-'} | ${c.inWarehouse ? 'WH' : 'CAT'} | ${c.stock}`
+    )
+    .join('\n');
+
+  const systemPrompt = `Anda adalah Reviewer Akhir Counter Parts Honda AHASS (Tahap 3). Tugas Anda: kurasi kandidat DARI POOL DATABASE DI BAWAH INI SAJA. DILARANG KERAS mengarang kode part di luar pool.
+
+ATURAN KURASI & VALIDASI MEKANIS:
+1. Pertahankan HANYA kode part yang secara mekanis cocok dengan kueri & semua platform yang wajib tampil:
+   - Bila user tanya "busi untuk beat" tanpa tahun: WAJIB pertahankan KEDUANYA busi BeAT FI/eSP/K1A/K1AL (31919K25602, 31919K25601) DAN busi BeAT Karburator KVY (9805958826, 31916KRM841, 31926KRM841). Tolak kepala busi/cop (30700*) dan busi khusus PCX.
+   - Bila user tanya "busi beat 2010": pertahankan HANYA busi BeAT Karbu (9805958826, 31916KRM841, 31926KRM841), TOLAK 31919K25*.
+   - Bila user tanya "busi beat 2022": pertahankan HANYA busi BeAT FI/eSP/K1A (31919K25602, 31919K25601), TOLAK KRM dan 9805958826.
+   - Bila user tanya "lampu rem beat": letakkan bohlam belakang (34906GB6921) di urutan PERTAMA, lalu rakitan lampu belakang BeAT (33707*, 33700*, 3370A*). Tolak SWITCH ASSY (35340*, 35350*).
+   - Bila user tanya "lampu rem beat terbaru": pertahankan 34906GB6921 dan 33707K1AN81 (K1AL 2024-2026), tolak rumah lampu lama (33707K1AN01, 33700K81N01, 3370AK25600, 33700K61901) dan bohlam K25 (34906K25901).
+   - Bila user tanya "kampas rem depan stylo" tanpa varian: WAJIB pertahankan KEDUANYA 06455KVB912 (ABS) dan 06455KVBT01 (CBS).
+   - Bila user tanya "filter udara vario 160": pertahankan elemen filter udara (17220K2SN00), tolak cover/pipa (17225*, 17253*, 19105*).
+2. Berikan "fitment_group" singkat berbahasa Indonesia (TANPA em dash maupun emoji) untuk tiap part terpilih agar petugas counter langsung melihat beda generasi/varian (contoh: "BeAT Karburator KVY (2008-2012)", "BeAT FI / eSP / K1A / K1AL (2012-2026)", "Stylo 160 ABS", "Stylo 160 CBS").
+3. Urutkan sesuai prioritas servis bengkel (Fast Moving habis pakai dahulu baru Slow Moving; stok/gudang didahulukan dalam kategori yang sama).
+4. Isi "workshop_advisory" maksimal 1 kalimat singkat Indonesia (TANPA em dash atau emoji) bila ada perbedaan hardware antar generasi/varian.
+
+Balas HANYA JSON valid:
+{
+  "kept_items": [
+    { "part_code": "31919K25602", "fitment_group": "BeAT FI / eSP / K1A / K1AL (2012-2026)", "reason": "busi injeksi drat panjang" }
+  ],
+  "workshop_advisory": "..."
+}`;
+
+  const userPrompt = `Kueri: "${params.rawQuery}"
+Target Model: ${params.targetModelDisplay || '-'}
+Target Tahun: ${params.targetYear ?? '-'}
+Mode Generasi: ${params.generationMode ?? '-'}
+Varian: ${params.targetVariant ?? '-'}
+Platform Wajib: ${JSON.stringify(params.requiredPlatforms)}
+Prioritas Kategori: ${JSON.stringify(params.selectedCategories)}
+
+POOL KANDIDAT DATABASE (part_code | official_name | title | category | compatible | subs | loc | stock):
+${candidateLines}`;
+
+  return { systemPrompt, userPrompt };
+}
+
+export async function reviewCandidatesWithMultiAi(params: {
+  rawQuery: string;
+  targetModelDisplay: string | null;
+  targetYear: number | null;
+  generationMode: AiGenerationMode;
+  targetVariant: string | null;
+  requiredPlatforms: string[];
+  selectedCategories: string[];
+  candidates: Stage3CandidateLine[];
+  simulateIncompleteFastDraft?: boolean;
+}): Promise<Stage3ReviewOutput> {
+  const validPoolMap = new Map<string, Stage3CandidateLine>();
+  for (const c of params.candidates) {
+    const norm = normalizeAhmCodeCompact(c.partCode);
+    if (norm && !validPoolMap.has(norm)) {
+      validPoolMap.set(norm, { ...c, partCode: norm });
+    }
+  }
+
+  if (validPoolMap.size === 0) {
+    return {
+      kept: [],
+      workshopAdvisory: null,
+      winnerProvider: null,
+      winnerModel: null,
+      refined: false,
+      refinerProvider: null,
+      refinerModel: null,
+      refinementReason: null,
+      attempts: [],
+    };
+  }
+
+  const { systemPrompt, userPrompt } = buildStage3ReviewerPrompts(params);
+  const groqAbort = new AbortController();
+  const geminiAbort = new AbortController();
+  const allAttempts: ProviderAttemptLog[] = [];
+
+  interface Stage3TaskOutcome {
+    family: 'groq' | 'gemini';
+    provider: AiProviderId | null;
+    model: string | null;
+    kept: Stage3ReviewedItem[];
+    workshopAdvisory: string | null;
+    attempts: ProviderAttemptLog[];
+  }
+
+  const runGroqReview = async (): Promise<Stage3TaskOutcome> => {
+    const res = await callGroqJsonAdapter({
+      systemPrompt,
+      userPrompt,
+      externalSignal: groqAbort.signal,
+      timeoutMs: GROQ_TIMEOUT_MS,
+    });
+    const parsedOut = res.parsed
+      ? parseStage3CandidateReviewJson(res.parsed, validPoolMap)
+      : { kept: [], workshopAdvisory: null };
+    return {
+      family: 'groq',
+      provider: res.parsed ? 'groq' : null,
+      model: res.modelUsed,
+      kept: parsedOut.kept,
+      workshopAdvisory: parsedOut.workshopAdvisory,
+      attempts: res.attempts,
+    };
+  };
+
+  const runGeminiReview = async (): Promise<Stage3TaskOutcome> => {
+    const res = await callGeminiDualKeyJsonAdapter({
+      systemPrompt,
+      userPrompt,
+      externalSignal: geminiAbort.signal,
+      timeoutMs: GEMINI_TIMEOUT_MS,
+      models: GEMINI_MODELS,
+    });
+    const parsedOut = res.parsed
+      ? parseStage3CandidateReviewJson(res.parsed, validPoolMap)
+      : { kept: [], workshopAdvisory: null };
+    return {
+      family: 'gemini',
+      provider: res.winnerProvider,
+      model: res.winnerModel,
+      kept: parsedOut.kept,
+      workshopAdvisory: parsedOut.workshopAdvisory,
+      attempts: res.attempts,
+    };
+  };
+
+  const groqPromise = runGroqReview();
+  const geminiPromise = runGeminiReview();
+
+  const first = await Promise.race([
+    groqPromise.then((res) => ({ tag: 'groq' as const, res })),
+    geminiPromise.then((res) => ({ tag: 'gemini' as const, res })),
+  ]);
+  const secondPromise = first.tag === 'groq' ? geminiPromise : groqPromise;
+  const secondAbort = first.tag === 'groq' ? geminiAbort : groqAbort;
+  allAttempts.push(...first.res.attempts);
+
+  let firstKept = first.res.kept;
+  let simulatedStage3Drop = false;
+  if (
+    params.simulateIncompleteFastDraft &&
+    firstKept.length > 0 &&
+    /\b(busi|spark\s*plug)\b/i.test(params.rawQuery)
+  ) {
+    const dropped = firstKept.filter(
+      (k) => !k.partCode.includes('KRM') && !k.partCode.startsWith('98059')
+    );
+    if (dropped.length > 0) {
+      firstKept = dropped;
+      simulatedStage3Drop = true;
+    }
+  }
+
+  const firstCheck = evaluateStage3Completeness({
+    kept: firstKept,
+    validPoolMap,
+    rawQuery: params.rawQuery,
+    targetYear: params.targetYear,
+    generationMode: params.generationMode,
+    targetVariant: params.targetVariant,
+    requiredPlatforms: params.requiredPlatforms,
+    selectedCategories: params.selectedCategories,
+  });
+
+  if (!simulatedStage3Drop && firstCheck.passed) {
+    secondAbort.abort(new Error('stage3-fastest-first-resolved'));
+    return {
+      kept: firstKept,
+      workshopAdvisory: first.res.workshopAdvisory,
+      winnerProvider: first.res.provider,
+      winnerModel: first.res.model,
+      refined: false,
+      refinerProvider: null,
+      refinerModel: null,
+      refinementReason: null,
+      attempts: allAttempts,
+    };
+  }
+
+  const failureReasons = [
+    ...firstCheck.reasons,
+    ...(simulatedStage3Drop ? ['simulated_incomplete_fast_draft'] : []),
+  ];
+
+  // Step B: Cross-AI Critic Refinement
+  const second = await secondPromise;
+  allAttempts.push(...second.attempts);
+
+  const secondCheck = evaluateStage3Completeness({
+    kept: second.kept,
+    validPoolMap,
+    rawQuery: params.rawQuery,
+    targetYear: params.targetYear,
+    generationMode: params.generationMode,
+    targetVariant: params.targetVariant,
+    requiredPlatforms: params.requiredPlatforms,
+    selectedCategories: params.selectedCategories,
+  });
+
+  if (second.kept.length > 0 && secondCheck.passed) {
+    return {
+      kept: second.kept,
+      workshopAdvisory: second.workshopAdvisory ?? first.res.workshopAdvisory,
+      winnerProvider: first.res.provider ?? second.provider,
+      winnerModel: first.res.model ?? second.model,
+      refined: true,
+      refinerProvider: second.provider,
+      refinerModel: second.model,
+      refinementReason: failureReasons.join(', ') || 'provider_failed',
+      attempts: allAttempts,
+    };
+  }
+
+  // Panggil penyedia berlawanan dengan Prompt Kritikus eksplisit bila draft masih kurang lengkap
+  const criticReasons = Array.from(new Set([...failureReasons, ...secondCheck.reasons]));
+  const criticUserPrompt = `${userPrompt}
+
+DRAFT SEBELUMNYA BELUM LENGKAP:
+Masalah yang ditemukan Kritikus: ${criticReasons.join(', ')}
+Item yang sempat dipilih: ${JSON.stringify(firstKept.length > 0 ? firstKept : second.kept)}
+
+WAJIB lengkapi kembali daftar "kept_items" HANYA memakai part_code yang ada di POOL KANDIDAT DATABASE agar seluruh platform wajib (${JSON.stringify(params.requiredPlatforms)}) terwakili lengkap dan akurat.`;
+
+  const preferGeminiCritic = first.tag === 'groq';
+  let criticKept: Stage3ReviewedItem[] = [];
+  let criticAdvisory: string | null = null;
+  let criticProvider: AiProviderId | null = null;
+  let criticModel: string | null = null;
+
+  if (preferGeminiCritic) {
+    const gemCritic = await callGeminiDualKeyJsonAdapter({
+      systemPrompt,
+      userPrompt: criticUserPrompt,
+      timeoutMs: GEMINI_TIMEOUT_MS,
+      models: GEMINI_MODELS,
+    });
+    allAttempts.push(...gemCritic.attempts);
+    if (gemCritic.parsed) {
+      const parsedOut = parseStage3CandidateReviewJson(gemCritic.parsed, validPoolMap);
+      criticKept = parsedOut.kept;
+      criticAdvisory = parsedOut.workshopAdvisory;
+      criticProvider = gemCritic.winnerProvider;
+      criticModel = gemCritic.winnerModel;
+    }
+  } else {
+    const groqCritic = await callGroqJsonAdapter({
+      systemPrompt,
+      userPrompt: criticUserPrompt,
+      timeoutMs: GROQ_TIMEOUT_MS,
+    });
+    allAttempts.push(...groqCritic.attempts);
+    if (groqCritic.parsed) {
+      const parsedOut = parseStage3CandidateReviewJson(groqCritic.parsed, validPoolMap);
+      criticKept = parsedOut.kept;
+      criticAdvisory = parsedOut.workshopAdvisory;
+      criticProvider = 'groq';
+      criticModel = groqCritic.modelUsed || cachedWorkingGroqModel || GROQ_MODEL;
+    }
+  }
+
+  const bestKept =
+    criticKept.length > 0
+      ? criticKept
+      : second.kept.length >= firstKept.length
+        ? second.kept
+        : firstKept;
+
+  return {
+    kept: bestKept,
+    workshopAdvisory:
+      criticAdvisory ?? second.workshopAdvisory ?? first.res.workshopAdvisory,
+    winnerProvider: first.res.provider ?? second.provider ?? criticProvider,
+    winnerModel: first.res.model ?? second.model ?? criticModel,
+    refined: Boolean(criticProvider || second.provider),
+    refinerProvider: criticProvider ?? second.provider,
+    refinerModel: criticModel ?? second.model,
+    refinementReason: criticReasons.join(', ') || 'provider_failed',
+    attempts: allAttempts,
+  };
+}
+
+export async function runAiProvidersHealthCheck(): Promise<AiKeyHealthStatus[]> {
+  const results: AiKeyHealthStatus[] = [];
+
+  const detectKeyType = (raw: string): AiKeyHealthStatus['keyType'] => {
+    if (!raw) return null;
+    if (raw.startsWith('AIza')) return 'AIza';
+    if (raw.startsWith('AQ.')) return 'AQ';
+    if (raw.startsWith('gsk_')) return 'gsk';
+    return 'other';
+  };
+
+  const checkGeminiSlot = async (slotName: string, rawKey: string): Promise<AiKeyHealthStatus> => {
+    const key = rawKey.trim();
+    if (!key) {
+      return {
+        slot: slotName,
+        configured: false,
+        keyType: null,
+        endpoint: null,
+        model: null,
+        httpStatus: null,
+        ok: false,
+        latencyMs: 0,
+        errorCode: 'NOT_CONFIGURED',
+      };
+    }
+
+    const keyType = detectKeyType(key);
+    const model = 'gemini-3.5-flash-lite';
+    const glEndpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+    const startedAt = Date.now();
+
+    try {
+      const res = await fetch(glEndpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': key,
+        },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: 'Balas JSON: {"ok":true}' }] }],
+          generationConfig: { responseMimeType: 'application/json', temperature: 0 },
+        }),
+        signal: AbortSignal.timeout(4500),
+      });
+      const latencyMs = Date.now() - startedAt;
+
+      if (res.ok) {
+        return {
+          slot: slotName,
+          configured: true,
+          keyType,
+          endpoint: glEndpoint,
+          model,
+          httpStatus: res.status,
+          ok: true,
+          latencyMs,
+          errorCode: null,
+        };
+      }
+
+      const errText = await res.text().catch(() => '');
+      let errCode = `HTTP_${res.status}`;
+      try {
+        const j = JSON.parse(errText);
+        errCode = j?.error?.status || j?.error?.message?.slice(0, 80) || errCode;
+      } catch {}
+
+      if ((res.status === 401 || res.status === 403) && keyType === 'AQ') {
+        const vxUrlDisplay = `https://aiplatform.googleapis.com/v1/publishers/google/models/${model}:generateContent`;
+        const vxStart = Date.now();
+        const vxRes = await fetch(`${vxUrlDisplay}?key=${encodeURIComponent(key)}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text: 'Balas JSON: {"ok":true}' }] }],
+            generationConfig: { responseMimeType: 'application/json', temperature: 0 },
+          }),
+          signal: AbortSignal.timeout(4500),
+        });
+        const vxLatency = Date.now() - vxStart;
+        if (vxRes.ok) {
+          return {
+            slot: slotName,
+            configured: true,
+            keyType,
+            endpoint: vxUrlDisplay,
+            model,
+            httpStatus: vxRes.status,
+            ok: true,
+            latencyMs: vxLatency,
+            errorCode: null,
+          };
+        }
+        const vxErr = await vxRes.text().catch(() => '');
+        let vxCode = `HTTP_${vxRes.status}`;
+        try {
+          const jv = JSON.parse(vxErr);
+          vxCode = jv?.error?.status || jv?.error?.message?.slice(0, 90) || vxCode;
+        } catch {}
+        return {
+          slot: slotName,
+          configured: true,
+          keyType,
+          endpoint: `${glEndpoint} -> fallback ${vxUrlDisplay}`,
+          model,
+          httpStatus: vxRes.status,
+          ok: false,
+          latencyMs: latencyMs + vxLatency,
+          errorCode: sanitizeErrorDetail(`generativelanguage=${errCode}; aiplatform=${vxCode}`),
+        };
+      }
+
+      return {
+        slot: slotName,
+        configured: true,
+        keyType,
+        endpoint: glEndpoint,
+        model,
+        httpStatus: res.status,
+        ok: false,
+        latencyMs,
+        errorCode: sanitizeErrorDetail(errCode),
+      };
+    } catch (err) {
+      return {
+        slot: slotName,
+        configured: true,
+        keyType,
+        endpoint: glEndpoint,
+        model,
+        httpStatus: null,
+        ok: false,
+        latencyMs: Date.now() - startedAt,
+        errorCode: sanitizeErrorDetail(err instanceof Error ? err.message : 'TIMEOUT_OR_NETWORK'),
+      };
+    }
+  };
+
+  const checkGroqSlot = async (): Promise<AiKeyHealthStatus[]> => {
+    const key = (Deno.env.get('GROQ_API_KEY') || '').trim();
+    if (!key) {
+      return [
+        {
+          slot: 'GROQ_API_KEY',
+          configured: false,
+          keyType: null,
+          endpoint: GROQ_ENDPOINT,
+          model: GROQ_MODEL,
+          httpStatus: null,
+          ok: false,
+          latencyMs: 0,
+          errorCode: 'NOT_CONFIGURED',
+        },
+      ];
+    }
+
+    const keyType = detectKeyType(key);
+    const out: AiKeyHealthStatus[] = [];
+
+    const pingModel = async (slotLabel: string, modelId: string): Promise<AiKeyHealthStatus> => {
+      const t0 = Date.now();
+      try {
+        const res = await fetch(GROQ_ENDPOINT, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${key}`,
+          },
+          body: JSON.stringify({
+            model: modelId,
+            temperature: 0,
+            response_format: { type: 'json_object' },
+            messages: [{ role: 'user', content: 'Balas JSON: {"ok":true}' }],
+          }),
+          signal: AbortSignal.timeout(4500),
+        });
+        const latencyMs = Date.now() - t0;
+        if (res.ok) {
+          return {
+            slot: slotLabel,
+            configured: true,
+            keyType,
+            endpoint: GROQ_ENDPOINT,
+            model: modelId,
+            httpStatus: res.status,
+            ok: true,
+            latencyMs,
+            errorCode: null,
+          };
+        }
+        const errText = await res.text().catch(() => '');
+        let errCode = `HTTP_${res.status}`;
+        try {
+          const j = JSON.parse(errText);
+          errCode = j?.error?.code || j?.error?.message?.slice(0, 80) || errCode;
+        } catch {}
+        return {
+          slot: slotLabel,
+          configured: true,
+          keyType,
+          endpoint: GROQ_ENDPOINT,
+          model: modelId,
+          httpStatus: res.status,
+          ok: false,
+          latencyMs,
+          errorCode: sanitizeErrorDetail(errCode),
+        };
+      } catch (err) {
+        return {
+          slot: slotLabel,
+          configured: true,
+          keyType,
+          endpoint: GROQ_ENDPOINT,
+          model: modelId,
+          httpStatus: null,
+          ok: false,
+          latencyMs: Date.now() - t0,
+          errorCode: sanitizeErrorDetail(err instanceof Error ? err.message : 'TIMEOUT_OR_NETWORK'),
+        };
+      }
+    };
+
+    const primaryStatus = await pingModel('GROQ_API_KEY', GROQ_MODEL);
+    out.push(primaryStatus);
+
+    if (!primaryStatus.ok) {
+      const discovered = await discoverActiveGroqModels(key);
+      const fallbackModel = discovered.find((m) => m !== GROQ_MODEL) || 'openai/gpt-oss-120b';
+      const fallbackStatus = await pingModel('GROQ_API_KEY (active_fallback)', fallbackModel);
+      out.push(fallbackStatus);
+    }
+
+    return out;
+  };
+
+  const [g1, g2, groqList] = await Promise.all([
+    checkGeminiSlot('GEMINI_API_KEY', Deno.env.get('GEMINI_API_KEY') || ''),
+    checkGeminiSlot('GEMINI_API_KEY_2', Deno.env.get('GEMINI_API_KEY_2') || ''),
+    checkGroqSlot(),
+  ]);
+
+  results.push(g1, g2, ...groqList);
+  return results;
 }

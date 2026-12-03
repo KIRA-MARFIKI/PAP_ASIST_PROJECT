@@ -75,6 +75,7 @@ export interface SearchResultItem {
   substituteCodes?: string[];
   variantLabel?: 'ABS' | 'CBS' | 'ISS' | 'STD' | 'TOKICO' | 'NISSIN' | null;
   packageLabel?: string | null;
+  fitmentGroup?: string | null;
 }
 
 export interface SearchPartResponse {
@@ -86,6 +87,8 @@ export interface SearchPartResponse {
   confidence?: 'high' | 'medium' | 'low';
   visualNotes?: string | null;
   correctionNote?: string | null;
+  workshopAdvisory?: string | null;
+  aiTrace?: Record<string, unknown> | null;
   results: SearchResultItem[];
 }
 
